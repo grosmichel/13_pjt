@@ -1,0 +1,247 @@
+{
+  "employees": [
+    {
+      "id": "E1",
+      "qualifications": [],
+      "weekly_cap_minutes": 1920,
+      "contract_weekly_minutes": 0
+    },
+    {
+      "id": "E2",
+      "qualifications": [
+        "lead"
+      ],
+      "weekly_cap_minutes": 960,
+      "contract_weekly_minutes": 960
+    },
+    {
+      "id": "E3",
+      "qualifications": [],
+      "weekly_cap_minutes": 1920,
+      "contract_weekly_minutes": 1920
+    },
+    {
+      "id": "E4",
+      "qualifications": [
+        "lead"
+      ],
+      "weekly_cap_minutes": 960,
+      "contract_weekly_minutes": 0
+    },
+    {
+      "id": "E5",
+      "qualifications": [
+        "lead"
+      ],
+      "weekly_cap_minutes": 960,
+      "contract_weekly_minutes": 0
+    }
+  ],
+  "dates": [
+    "2026-12-14",
+    "2026-12-15",
+    "2026-12-16",
+    "2026-12-17",
+    "2026-12-18",
+    "2026-12-19",
+    "2026-12-20"
+  ],
+  "shifts": [
+    {
+      "id": "D",
+      "start": "08:00",
+      "end": "17:00",
+      "break_start": "12:00",
+      "break_end": "13:00"
+    },
+    {
+      "id": "E",
+      "start": "13:00",
+      "end": "22:00",
+      "break_start": "17:00",
+      "break_end": "18:00"
+    }
+  ],
+  "staffing": [
+    {
+      "date": "2026-12-14",
+      "shift": "D",
+      "min": 0,
+      "target": 1
+    },
+    {
+      "date": "2026-12-14",
+      "shift": "E",
+      "min": 0,
+      "target": 0
+    },
+    {
+      "date": "2026-12-15",
+      "shift": "D",
+      "min": 0,
+      "target": 1
+    },
+    {
+      "date": "2026-12-15",
+      "shift": "E",
+      "min": 1,
+      "target": 1
+    },
+    {
+      "date": "2026-12-16",
+      "shift": "D",
+      "min": 1,
+      "target": 1
+    },
+    {
+      "date": "2026-12-16",
+      "shift": "E",
+      "min": 1,
+      "target": 1
+    },
+    {
+      "date": "2026-12-17",
+      "shift": "D",
+      "min": 1,
+      "target": 1
+    },
+    {
+      "date": "2026-12-17",
+      "shift": "E",
+      "min": 0,
+      "target": 1
+    },
+    {
+      "date": "2026-12-18",
+      "shift": "D",
+      "min": 1,
+      "target": 2
+    },
+    {
+      "date": "2026-12-18",
+      "shift": "E",
+      "min": 1,
+      "target": 1
+    },
+    {
+      "date": "2026-12-19",
+      "shift": "D",
+      "min": 1,
+      "target": 1
+    },
+    {
+      "date": "2026-12-19",
+      "shift": "E",
+      "min": 0,
+      "target": 1
+    },
+    {
+      "date": "2026-12-20",
+      "shift": "D",
+      "min": 0,
+      "target": 1
+    },
+    {
+      "date": "2026-12-20",
+      "shift": "E",
+      "min": 0,
+      "target": 1
+    }
+  ],
+  "qual_min": [
+    {
+      "date": "2026-12-14",
+      "shift": "D",
+      "qualification": "lead",
+      "min": 1
+    },
+    {
+      "date": "2026-12-20",
+      "shift": "D",
+      "qualification": "lead",
+      "min": 1
+    }
+  ],
+  "coverage": [],
+  "unavailable": [
+    {
+      "employee": "E2",
+      "date": "2026-12-16"
+    },
+    {
+      "employee": "E3",
+      "date": "2026-12-14"
+    },
+    {
+      "employee": "E5",
+      "date": "2026-12-14"
+    }
+  ],
+  "fixed": [],
+  "existing_minutes": [],
+  "fairness_base": [],
+  "want_off": [
+    {
+      "employee": "E1",
+      "date": "2026-12-15",
+      "weight": 4
+    },
+    {
+      "employee": "E2",
+      "date": "2026-12-19",
+      "weight": 4
+    },
+    {
+      "employee": "E4",
+      "date": "2026-12-16",
+      "weight": 2
+    },
+    {
+      "employee": "E4",
+      "date": "2026-12-17",
+      "weight": 2
+    },
+    {
+      "employee": "E4",
+      "date": "2026-12-18",
+      "weight": 5
+    },
+    {
+      "employee": "E4",
+      "date": "2026-12-19",
+      "weight": 3
+    },
+    {
+      "employee": "E4",
+      "date": "2026-12-20",
+      "weight": 4
+    },
+    {
+      "employee": "E5",
+      "date": "2026-12-18",
+      "weight": 5
+    }
+  ],
+  "want_shift": [
+    {
+      "employee": "E3",
+      "date": "2026-12-20",
+      "shift": "D",
+      "weight": 5
+    }
+  ],
+  "baseline": null,
+  "change_burden": [],
+  "today": "2026-12-13",
+  "policy": {
+    "weekly_holiday_confirmed": true,
+    "contract_minimum_verified": true,
+    "exclusive_roles_required": false
+  },
+  "params": {
+    "seed": 7,
+    "time_limit_ms": 10000,
+    "gamma": 1,
+    "num_workers": 8
+  }
+}
