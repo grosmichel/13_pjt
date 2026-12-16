@@ -1,0 +1,337 @@
+{
+  "$defs": {
+    "Availability": {
+      "properties": {
+        "emp_id": {
+          "title": "Emp Id",
+          "type": "string"
+        },
+        "date": {
+          "format": "date",
+          "title": "Date",
+          "type": "string"
+        },
+        "windows": {
+          "description": "근무 가능 시간대. 근무가 이 안에 완전히 들어가야 배정 가능",
+          "items": {
+            "$ref": "#/$defs/TimeWindow"
+          },
+          "title": "Windows",
+          "type": "array"
+        },
+        "preferred_shift_codes": {
+          "default": [],
+          "description": "비어 있으면 선호 없음",
+          "items": {
+            "type": "string"
+          },
+          "title": "Preferred Shift Codes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "emp_id",
+        "date",
+        "windows"
+      ],
+      "title": "Availability",
+      "type": "object"
+    },
+    "Demand": {
+      "properties": {
+        "date": {
+          "format": "date",
+          "title": "Date",
+          "type": "string"
+        },
+        "shift_code": {
+          "title": "Shift Code",
+          "type": "string"
+        },
+        "required_count": {
+          "minimum": 0,
+          "title": "Required Count",
+          "type": "integer"
+        },
+        "required_role": {
+          "default": "",
+          "title": "Required Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "shift_code",
+        "required_count"
+      ],
+      "title": "Demand",
+      "type": "object"
+    },
+    "EmployeeDef": {
+      "properties": {
+        "emp_id": {
+          "title": "Emp Id",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "role": {
+          "default": "STAFF",
+          "title": "Role",
+          "type": "string"
+        },
+        "max_weekly_minutes": {
+          "default": 3120,
+          "minimum": 0,
+          "title": "Max Weekly Minutes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "emp_id"
+      ],
+      "title": "EmployeeDef",
+      "type": "object"
+    },
+    "FixedAssignment": {
+      "properties": {
+        "date": {
+          "format": "date",
+          "title": "Date",
+          "type": "string"
+        },
+        "emp_id": {
+          "title": "Emp Id",
+          "type": "string"
+        },
+        "shift_code": {
+          "title": "Shift Code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "emp_id",
+        "shift_code"
+      ],
+      "title": "FixedAssignment",
+      "type": "object"
+    },
+    "Horizon": {
+      "properties": {
+        "start_date": {
+          "format": "date",
+          "title": "Start Date",
+          "type": "string"
+        },
+        "end_date": {
+          "format": "date",
+          "title": "End Date",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start_date",
+        "end_date"
+      ],
+      "title": "Horizon",
+      "type": "object"
+    },
+    "LawVersion": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "confirmed": {
+          "default": false,
+          "title": "Confirmed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "LawVersion",
+      "type": "object"
+    },
+    "Rules": {
+      "properties": {
+        "min_rest_minutes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "근무 간 최소 휴식(분). 기본 660",
+          "title": "Min Rest Minutes"
+        },
+        "max_consecutive_days": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "최대 연속 근무일. 기본 6",
+          "title": "Max Consecutive Days"
+        },
+        "approved": {
+          "default": false,
+          "description": "규칙 세트가 승인되었는지. false 면 demo_only=true",
+          "title": "Approved",
+          "type": "boolean"
+        }
+      },
+      "title": "Rules",
+      "type": "object"
+    },
+    "ShiftDef": {
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "start_minute": {
+          "maximum": 1440,
+          "minimum": 0,
+          "title": "Start Minute",
+          "type": "integer"
+        },
+        "end_minute": {
+          "exclusiveMinimum": 0,
+          "maximum": 1440,
+          "title": "End Minute",
+          "type": "integer"
+        },
+        "break_minutes": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Break Minutes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code",
+        "start_minute",
+        "end_minute"
+      ],
+      "title": "ShiftDef",
+      "type": "object"
+    },
+    "TimeWindow": {
+      "properties": {
+        "start_minute": {
+          "maximum": 1440,
+          "minimum": 0,
+          "title": "Start Minute",
+          "type": "integer"
+        },
+        "end_minute": {
+          "exclusiveMinimum": 0,
+          "maximum": 1440,
+          "title": "End Minute",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start_minute",
+        "end_minute"
+      ],
+      "title": "TimeWindow",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "mode": {
+      "enum": [
+        "GENERATE",
+        "LEAVE_CHECK",
+        "REPAIR"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "law_version": {
+      "$ref": "#/$defs/LawVersion"
+    },
+    "horizon": {
+      "$ref": "#/$defs/Horizon"
+    },
+    "rules": {
+      "$ref": "#/$defs/Rules",
+      "default": {
+        "min_rest_minutes": null,
+        "max_consecutive_days": null,
+        "approved": false
+      }
+    },
+    "shifts": {
+      "items": {
+        "$ref": "#/$defs/ShiftDef"
+      },
+      "title": "Shifts",
+      "type": "array"
+    },
+    "employees": {
+      "items": {
+        "$ref": "#/$defs/EmployeeDef"
+      },
+      "title": "Employees",
+      "type": "array"
+    },
+    "demands": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Demand"
+      },
+      "title": "Demands",
+      "type": "array"
+    },
+    "availability": {
+      "default": [],
+      "description": "항목이 없는 (직원, 날짜)는 근무 불가",
+      "items": {
+        "$ref": "#/$defs/Availability"
+      },
+      "title": "Availability",
+      "type": "array"
+    },
+    "fixed_assignments": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/FixedAssignment"
+      },
+      "title": "Fixed Assignments",
+      "type": "array"
+    },
+    "time_limit_seconds": {
+      "default": 10,
+      "maximum": 120,
+      "minimum": 0.5,
+      "title": "Time Limit Seconds",
+      "type": "number"
+    }
+  },
+  "required": [
+    "mode",
+    "law_version",
+    "horizon",
+    "shifts",
+    "employees"
+  ],
+  "title": "SolveRequest",
+  "type": "object"
+}

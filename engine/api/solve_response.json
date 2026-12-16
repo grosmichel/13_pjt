@@ -1,0 +1,200 @@
+{
+  "$defs": {
+    "AssignmentOut": {
+      "properties": {
+        "date": {
+          "format": "date",
+          "title": "Date",
+          "type": "string"
+        },
+        "emp_id": {
+          "title": "Emp Id",
+          "type": "string"
+        },
+        "shift_code": {
+          "title": "Shift Code",
+          "type": "string"
+        },
+        "worked_minutes": {
+          "title": "Worked Minutes",
+          "type": "integer"
+        },
+        "is_fixed": {
+          "title": "Is Fixed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "date",
+        "emp_id",
+        "shift_code",
+        "worked_minutes",
+        "is_fixed"
+      ],
+      "title": "AssignmentOut",
+      "type": "object"
+    },
+    "EmployeeSummary": {
+      "properties": {
+        "emp_id": {
+          "title": "Emp Id",
+          "type": "string"
+        },
+        "worked_minutes": {
+          "title": "Worked Minutes",
+          "type": "integer"
+        },
+        "assigned_days": {
+          "title": "Assigned Days",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "emp_id",
+        "worked_minutes",
+        "assigned_days"
+      ],
+      "title": "EmployeeSummary",
+      "type": "object"
+    },
+    "ObjectiveValues": {
+      "properties": {
+        "D": {
+          "title": "D",
+          "type": "integer"
+        },
+        "P": {
+          "title": "P",
+          "type": "integer"
+        },
+        "F": {
+          "title": "F",
+          "type": "integer"
+        },
+        "O": {
+          "title": "O",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "D",
+        "P",
+        "F",
+        "O"
+      ],
+      "title": "ObjectiveValues",
+      "type": "object"
+    },
+    "ShortageOut": {
+      "properties": {
+        "date": {
+          "format": "date",
+          "title": "Date",
+          "type": "string"
+        },
+        "shift_code": {
+          "title": "Shift Code",
+          "type": "string"
+        },
+        "required_count": {
+          "title": "Required Count",
+          "type": "integer"
+        },
+        "assigned_count": {
+          "title": "Assigned Count",
+          "type": "integer"
+        },
+        "missing_count": {
+          "title": "Missing Count",
+          "type": "integer"
+        },
+        "missing_role": {
+          "title": "Missing Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "shift_code",
+        "required_count",
+        "assigned_count",
+        "missing_count",
+        "missing_role"
+      ],
+      "title": "ShortageOut",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "mode": {
+      "enum": [
+        "GENERATE",
+        "LEAVE_CHECK",
+        "REPAIR"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "OPTIMAL",
+        "FEASIBLE",
+        "INFEASIBLE",
+        "UNKNOWN"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "demo_only": {
+      "title": "Demo Only",
+      "type": "boolean"
+    },
+    "objective": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ObjectiveValues"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "assignments": {
+      "items": {
+        "$ref": "#/$defs/AssignmentOut"
+      },
+      "title": "Assignments",
+      "type": "array"
+    },
+    "shortages": {
+      "items": {
+        "$ref": "#/$defs/ShortageOut"
+      },
+      "title": "Shortages",
+      "type": "array"
+    },
+    "employee_summary": {
+      "items": {
+        "$ref": "#/$defs/EmployeeSummary"
+      },
+      "title": "Employee Summary",
+      "type": "array"
+    },
+    "solve_time_ms": {
+      "title": "Solve Time Ms",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "mode",
+    "status",
+    "demo_only",
+    "objective",
+    "assignments",
+    "shortages",
+    "employee_summary",
+    "solve_time_ms"
+  ],
+  "title": "SolveResponse",
+  "type": "object"
+}
