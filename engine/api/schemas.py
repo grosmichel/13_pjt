@@ -11,22 +11,35 @@ from pydantic import BaseModel, Field
 
 
 class Horizon(BaseModel):
+    """근무표 생성 기간 (시작일·종료일 포함, YYYY-MM-DD, Asia/Seoul).
+    이 기간 밖의 날짜는 엔진이 알지 못하며, demands·availability·fixed_assignments 의 날짜는 모두 이 안에 있어야 한다."""
+
     start_date: date
     end_date: date
 
 
 class LawVersion(BaseModel):
+    """계산에 적용한 법령 버전.
+    confirmed=false(미확정 법령)이면 응답의 demo_only 가 true 가 된다."""
+
     id: str
     confirmed: bool = False
 
 
 class Rules(BaseModel):
+    """사내·법정 하드 제약 파라미터. 값이 null 이면 엔진 기본값을 쓴다.
+    하드 제약은 어떤 경우에도 완화하지 않는다. approved=false(미승인 규칙)이면 demo_only=true."""
+
     min_rest_minutes: Optional[int] = Field(default=None, ge=0, description="근무 간 최소 휴식(분). 기본 660")
     max_consecutive_days: Optional[int] = Field(default=None, ge=1, description="최대 연속 근무일. 기본 6")
     approved: bool = Field(default=False, description="규칙 세트가 승인되었는지. false 면 demo_only=true")
 
 
 class ShiftDef(BaseModel):
+    """근무 유형 정의. 시각은 당일 00:00 기준 분 (예: 07:00 -> 420).
+    실근로시간 = end_minute - start_minute - break_minutes.
+    자정을 넘는 야간 근무(end_minute > 1440)는 현재 범위 밖이라 받지 않는다."""
+
     code: str
     start_minute: int = Field(ge=0, le=1440)
     end_minute: int = Field(gt=0, le=1440)
@@ -34,6 +47,9 @@ class ShiftDef(BaseModel):
 
 
 class EmployeeDef(BaseModel):
+    """직원 정보. role 은 Demand.required_role 과 대조되는 자격 코드 (예: MANAGER, STAFF).
+    max_weekly_minutes 는 월~일 주간 실근로시간 상한(분, 휴게 제외)."""
+
     emp_id: str
     name: str = ""
     role: str = "STAFF"
@@ -41,6 +57,10 @@ class EmployeeDef(BaseModel):
 
 
 class Demand(BaseModel):
+    """(날짜, 근무)별 필요 인원. 소프트 목표로 다룬다.
+    인원이 모자라도 INFEASIBLE 이 아니며, 부족분은 objective.D 와 shortages 로 보고된다.
+    required_role 이 비어 있지 않으면 그 자격 보유자가 최소 1명 필요하다."""
+
     date: date
     shift_code: str
     required_count: int = Field(ge=0)
@@ -48,24 +68,48 @@ class Demand(BaseModel):
 
 
 class TimeWindow(BaseModel):
+    """근무 가능 시간대 (당일 00:00 기준 분). start_minute 이상, end_minute 이하."""
+
     start_minute: int = Field(ge=0, le=1440)
     end_minute: int = Field(gt=0, le=1440)
 
 
 class Availability(BaseModel):
+    """직원이 제출한 (날짜별) 근무 가능 시간.
+    근무 시간대가 windows 중 하나에 완전히 들어가야 그 근무에 배정될 수 있다.
+    항목이 없는 (직원, 날짜)는 근무 불가로 본다.
+    preferred_shift_codes 가 있으면 그 외 근무 배정은 선호 위반(objective.P)으로 집계된다."""
+
     emp_id: str
     date: date
     windows: list[TimeWindow] = Field(description="근무 가능 시간대. 근무가 이 안에 완전히 들어가야 배정 가능")
     preferred_shift_codes: list[str] = Field(default=[], description="비어 있으면 선호 없음")
 
 
-class FixedAssignment(BaseModel):
+class FixedRef(BaseModel):
+    """확정 배정을 가리키는 참조 (날짜, 직원, 근무). 응답에서 충돌·해제 대상을 표시할 때 쓴다."""
+
     date: date
     emp_id: str
     shift_code: str
 
 
+class FixedAssignment(FixedRef):
+    """이미 확정된 배정. 엔진은 이 배정을 반드시 유지한 채 나머지를 채운다 (가용 시간과 무관하게 고정).
+    확정 배정끼리 하드 제약을 위반하면 status=INFEASIBLE 이 되고 conflicts·suggestion 으로 원인과 해제안을 돌려준다.
+    is_locked=true 인 배정은 해제안에서도 건드리지 않는다."""
+
+    is_locked: bool = Field(
+        default=False, description="true 면 해결책 제안에서도 해제하지 않음 (완료된 과거 실적 등)"
+    )
+
+
 class SolveRequest(BaseModel):
+    """POST /internal/v1/solve 요청 본문. 엔진은 이 스냅샷만으로 계산하며 DB 에 접근하지 않는다.
+    mode: 현재 GENERATE 만 구현 (LEAVE_CHECK, REPAIR 는 501).
+    time_limit_seconds: 전체 계산 시간 한도. INFEASIBLE 시 해제안 계산으로 최대 2배까지 걸릴 수 있다.
+    입력 참조 오류(없는 직원·근무 코드, 기간 밖 날짜 등)는 422 로 거절된다."""
+
     mode: Literal["GENERATE", "LEAVE_CHECK", "REPAIR"]
     law_version: LawVersion
     horizon: Horizon
@@ -79,6 +123,12 @@ class SolveRequest(BaseModel):
 
 
 class ObjectiveValues(BaseModel):
+    """목표값 (작을수록 좋음). GENERATE 는 D -> P -> F -> O 순으로 사전식 최소화한다.
+    D: 목표 부족 = 부족 인원 수 + 필수 자격자 부재 슬롯 수
+    P: 선호 위반 = 선호하지 않은 근무로 배정된 건수
+    F: 공평성 = 직원 간 총 실근로 분의 (최댓값 - 최솟값)
+    O: 목표 초과 = 필요 인원을 넘긴 배정 수 (수요가 없는 슬롯의 배정 포함)"""
+
     D: int
     P: int
     F: int
@@ -86,6 +136,8 @@ class ObjectiveValues(BaseModel):
 
 
 class AssignmentOut(BaseModel):
+    """배정 결과 한 건. worked_minutes 는 휴게 제외 실근로 분, is_fixed 는 입력 확정 배정이었는지 여부."""
+
     date: date
     emp_id: str
     shift_code: str
@@ -94,6 +146,9 @@ class AssignmentOut(BaseModel):
 
 
 class ShortageOut(BaseModel):
+    """수요를 채우지 못한 (날짜, 근무). missing_count 는 부족 인원,
+    missing_role 은 배정되지 못한 필수 자격 (충족되었으면 빈 문자열)."""
+
     date: date
     shift_code: str
     required_count: int
@@ -103,12 +158,51 @@ class ShortageOut(BaseModel):
 
 
 class EmployeeSummary(BaseModel):
+    """직원별 집계: 기간 내 총 실근로 분과 근무일 수."""
+
     emp_id: str
     worked_minutes: int
     assigned_days: int
 
 
+class ConflictOut(BaseModel):
+    """INFEASIBLE 원인 한 건: 어떤 확정 배정들이 어떤 하드 제약을 위반하는지.
+    constraint 종류:
+      ONE_SHIFT_PER_DAY     하루 2건 이상 확정 (actual=건수, limit=1)
+      WEEKLY_MINUTES        주간 실근로시간 초과 (분)
+      MIN_REST              연속된 두 날 근무 사이 휴식 부족 (분)
+      MAX_CONSECUTIVE_DAYS  연속 근무일 초과 (일)
+      UNKNOWN               규칙 검사로 특정하지 못해 CP-SAT 으로 찾은 충돌 집합 (actual/limit=null)"""
+
+    constraint: Literal["ONE_SHIFT_PER_DAY", "WEEKLY_MINUTES", "MIN_REST", "MAX_CONSECUTIVE_DAYS", "UNKNOWN"]
+    emp_id: str = Field(description="UNKNOWN 이면 빈 문자열 (여러 직원에 걸칠 수 있음)")
+    fixed_assignments: list[FixedRef] = Field(description="충돌에 관여한 확정 배정")
+    actual_value: Optional[int] = Field(description="위반 값 (건수/분/일). UNKNOWN 이면 null")
+    limit_value: Optional[int] = Field(description="허용 한도. UNKNOWN 이면 null")
+    message: str
+
+
+class SuggestionOut(BaseModel):
+    """INFEASIBLE 일 때의 해결책 제안 (자동 적용되지 않음, 관리자 승인용).
+    R(해제할 확정 배정 수) -> D -> P -> F -> O 순으로 최적화해, 최소 건수의 해제로 가장 좋은 근무표가 되는 안을 고른다.
+    법정 하드 제약은 완화하지 않으며 is_locked 배정은 해제하지 않는다."""
+
+    status: Literal["OPTIMAL", "FEASIBLE"]
+    released_assignments: list[FixedRef] = Field(description="해제를 제안하는 확정 배정 (최소 건수)")
+    objective: ObjectiveValues = Field(description="해제 후 근무표의 목표값")
+    assignments: list[AssignmentOut] = Field(description="해제 후 근무표")
+    shortages: list[ShortageOut]
+
+
 class SolveResponse(BaseModel):
+    """POST /internal/v1/solve 응답 본문.
+    status:
+      OPTIMAL     모든 목표 단계에서 최적이 증명됨
+      FEASIBLE    해는 찾았지만 시간 한도로 최적성 미증명
+      INFEASIBLE  확정 배정이 하드 제약과 충돌 -> objective=null, assignments=[], conflicts·suggestion 참고
+      UNKNOWN     시간 한도 안에 해도 불가능 증명도 못 함
+    demo_only: 법령 미확정 또는 규칙 미승인 입력으로 계산한 결과면 true (운영 적용 금지)."""
+
     mode: Literal["GENERATE", "LEAVE_CHECK", "REPAIR"]
     status: Literal["OPTIMAL", "FEASIBLE", "INFEASIBLE", "UNKNOWN"]
     demo_only: bool
@@ -116,4 +210,8 @@ class SolveResponse(BaseModel):
     assignments: list[AssignmentOut]
     shortages: list[ShortageOut]
     employee_summary: list[EmployeeSummary]
+    conflicts: list[ConflictOut] = Field(default=[], description="status=INFEASIBLE 일 때 원인. 그 외에는 빈 배열")
+    suggestion: Optional[SuggestionOut] = Field(
+        default=None, description="INFEASIBLE 일 때 확정 배정 해제 제안 (자동 적용 아님). 잠금 배정끼리 충돌하면 null"
+    )
     solve_time_ms: int

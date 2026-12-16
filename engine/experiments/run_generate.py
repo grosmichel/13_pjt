@@ -31,3 +31,10 @@ if __name__ == "__main__":
         print_grid(request, result)
     for s in result["shortages"]:
         print("부족:", s)
+    for c in result["conflicts"]:
+        print("충돌:", c["constraint"], "-", c["message"])
+    if result.get("suggestion"):
+        sug = result["suggestion"]
+        print(f"제안({sug['status']}): 확정 배정 {len(sug['released_assignments'])}건 해제 -> objective={sug['objective']}")
+        for r in sug["released_assignments"]:
+            print("  해제:", r["date"], r["emp_id"], r["shift_code"])

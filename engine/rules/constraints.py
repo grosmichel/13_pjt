@@ -57,9 +57,11 @@ def add_max_consecutive_days(model, idx):
                 model.Add(sum(window) <= limit)
 
 
-def add_hard_constraints(model, idx):
+def add_hard_constraints(model, idx, include_fixed=True):
+    """include_fixed=False 는 원인 분석(assumption) 용: 확정 배정을 제약 대신 가정으로 넣기 위해 뺀다."""
     add_one_shift_per_day(model, idx)
-    add_fixed_assignments(model, idx)
+    if include_fixed:
+        add_fixed_assignments(model, idx)
     add_weekly_minutes(model, idx)
     add_min_rest(model, idx)
     add_max_consecutive_days(model, idx)

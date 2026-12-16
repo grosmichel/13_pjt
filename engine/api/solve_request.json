@@ -1,6 +1,7 @@
 {
   "$defs": {
     "Availability": {
+      "description": "직원이 제출한 (날짜별) 근무 가능 시간.\n근무 시간대가 windows 중 하나에 완전히 들어가야 그 근무에 배정될 수 있다.\n항목이 없는 (직원, 날짜)는 근무 불가로 본다.\npreferred_shift_codes 가 있으면 그 외 근무 배정은 선호 위반(objective.P)으로 집계된다.",
       "properties": {
         "emp_id": {
           "title": "Emp Id",
@@ -38,6 +39,7 @@
       "type": "object"
     },
     "Demand": {
+      "description": "(날짜, 근무)별 필요 인원. 소프트 목표로 다룬다.\n인원이 모자라도 INFEASIBLE 이 아니며, 부족분은 objective.D 와 shortages 로 보고된다.\nrequired_role 이 비어 있지 않으면 그 자격 보유자가 최소 1명 필요하다.",
       "properties": {
         "date": {
           "format": "date",
@@ -68,6 +70,7 @@
       "type": "object"
     },
     "EmployeeDef": {
+      "description": "직원 정보. role 은 Demand.required_role 과 대조되는 자격 코드 (예: MANAGER, STAFF).\nmax_weekly_minutes 는 월~일 주간 실근로시간 상한(분, 휴게 제외).",
       "properties": {
         "emp_id": {
           "title": "Emp Id",
@@ -97,6 +100,7 @@
       "type": "object"
     },
     "FixedAssignment": {
+      "description": "이미 확정된 배정. 엔진은 이 배정을 반드시 유지한 채 나머지를 채운다 (가용 시간과 무관하게 고정).\n확정 배정끼리 하드 제약을 위반하면 status=INFEASIBLE 이 되고 conflicts·suggestion 으로 원인과 해제안을 돌려준다.\nis_locked=true 인 배정은 해제안에서도 건드리지 않는다.",
       "properties": {
         "date": {
           "format": "date",
@@ -110,6 +114,12 @@
         "shift_code": {
           "title": "Shift Code",
           "type": "string"
+        },
+        "is_locked": {
+          "default": false,
+          "description": "true 면 해결책 제안에서도 해제하지 않음 (완료된 과거 실적 등)",
+          "title": "Is Locked",
+          "type": "boolean"
         }
       },
       "required": [
@@ -121,6 +131,7 @@
       "type": "object"
     },
     "Horizon": {
+      "description": "근무표 생성 기간 (시작일·종료일 포함, YYYY-MM-DD, Asia/Seoul).\n이 기간 밖의 날짜는 엔진이 알지 못하며, demands·availability·fixed_assignments 의 날짜는 모두 이 안에 있어야 한다.",
       "properties": {
         "start_date": {
           "format": "date",
@@ -141,6 +152,7 @@
       "type": "object"
     },
     "LawVersion": {
+      "description": "계산에 적용한 법령 버전.\nconfirmed=false(미확정 법령)이면 응답의 demo_only 가 true 가 된다.",
       "properties": {
         "id": {
           "title": "Id",
@@ -159,6 +171,7 @@
       "type": "object"
     },
     "Rules": {
+      "description": "사내·법정 하드 제약 파라미터. 값이 null 이면 엔진 기본값을 쓴다.\n하드 제약은 어떤 경우에도 완화하지 않는다. approved=false(미승인 규칙)이면 demo_only=true.",
       "properties": {
         "min_rest_minutes": {
           "anyOf": [
@@ -199,6 +212,7 @@
       "type": "object"
     },
     "ShiftDef": {
+      "description": "근무 유형 정의. 시각은 당일 00:00 기준 분 (예: 07:00 -> 420).\n실근로시간 = end_minute - start_minute - break_minutes.\n자정을 넘는 야간 근무(end_minute > 1440)는 현재 범위 밖이라 받지 않는다.",
       "properties": {
         "code": {
           "title": "Code",
@@ -232,6 +246,7 @@
       "type": "object"
     },
     "TimeWindow": {
+      "description": "근무 가능 시간대 (당일 00:00 기준 분). start_minute 이상, end_minute 이하.",
       "properties": {
         "start_minute": {
           "maximum": 1440,
@@ -254,6 +269,7 @@
       "type": "object"
     }
   },
+  "description": "POST /internal/v1/solve 요청 본문. 엔진은 이 스냅샷만으로 계산하며 DB 에 접근하지 않는다.\nmode: 현재 GENERATE 만 구현 (LEAVE_CHECK, REPAIR 는 501).\ntime_limit_seconds: 전체 계산 시간 한도. INFEASIBLE 시 해제안 계산으로 최대 2배까지 걸릴 수 있다.\n입력 참조 오류(없는 직원·근무 코드, 기간 밖 날짜 등)는 422 로 거절된다.",
   "properties": {
     "mode": {
       "enum": [
