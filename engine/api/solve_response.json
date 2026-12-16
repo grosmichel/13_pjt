@@ -1,6 +1,7 @@
 {
   "$defs": {
     "AssignmentOut": {
+      "description": "배정 결과 한 건. worked_minutes 는 휴게 제외 실근로 분, is_fixed 는 입력 확정 배정이었는지 여부.",
       "properties": {
         "date": {
           "format": "date",
@@ -34,7 +35,75 @@
       "title": "AssignmentOut",
       "type": "object"
     },
+    "ConflictOut": {
+      "description": "INFEASIBLE 원인 한 건: 어떤 확정 배정들이 어떤 하드 제약을 위반하는지.\nconstraint 종류:\n  ONE_SHIFT_PER_DAY     하루 2건 이상 확정 (actual=건수, limit=1)\n  WEEKLY_MINUTES        주간 실근로시간 초과 (분)\n  MIN_REST              연속된 두 날 근무 사이 휴식 부족 (분)\n  MAX_CONSECUTIVE_DAYS  연속 근무일 초과 (일)\n  UNKNOWN               규칙 검사로 특정하지 못해 CP-SAT 으로 찾은 충돌 집합 (actual/limit=null)",
+      "properties": {
+        "constraint": {
+          "enum": [
+            "ONE_SHIFT_PER_DAY",
+            "WEEKLY_MINUTES",
+            "MIN_REST",
+            "MAX_CONSECUTIVE_DAYS",
+            "UNKNOWN"
+          ],
+          "title": "Constraint",
+          "type": "string"
+        },
+        "emp_id": {
+          "description": "UNKNOWN 이면 빈 문자열 (여러 직원에 걸칠 수 있음)",
+          "title": "Emp Id",
+          "type": "string"
+        },
+        "fixed_assignments": {
+          "description": "충돌에 관여한 확정 배정",
+          "items": {
+            "$ref": "#/$defs/FixedRef"
+          },
+          "title": "Fixed Assignments",
+          "type": "array"
+        },
+        "actual_value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "위반 값 (건수/분/일). UNKNOWN 이면 null",
+          "title": "Actual Value"
+        },
+        "limit_value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "허용 한도. UNKNOWN 이면 null",
+          "title": "Limit Value"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "constraint",
+        "emp_id",
+        "fixed_assignments",
+        "actual_value",
+        "limit_value",
+        "message"
+      ],
+      "title": "ConflictOut",
+      "type": "object"
+    },
     "EmployeeSummary": {
+      "description": "직원별 집계: 기간 내 총 실근로 분과 근무일 수.",
       "properties": {
         "emp_id": {
           "title": "Emp Id",
@@ -57,7 +126,33 @@
       "title": "EmployeeSummary",
       "type": "object"
     },
+    "FixedRef": {
+      "description": "확정 배정을 가리키는 참조 (날짜, 직원, 근무). 응답에서 충돌·해제 대상을 표시할 때 쓴다.",
+      "properties": {
+        "date": {
+          "format": "date",
+          "title": "Date",
+          "type": "string"
+        },
+        "emp_id": {
+          "title": "Emp Id",
+          "type": "string"
+        },
+        "shift_code": {
+          "title": "Shift Code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "emp_id",
+        "shift_code"
+      ],
+      "title": "FixedRef",
+      "type": "object"
+    },
     "ObjectiveValues": {
+      "description": "목표값 (작을수록 좋음). GENERATE 는 D -> P -> F -> O 순으로 사전식 최소화한다.\nD: 목표 부족 = 부족 인원 수 + 필수 자격자 부재 슬롯 수\nP: 선호 위반 = 선호하지 않은 근무로 배정된 건수\nF: 공평성 = 직원 간 총 실근로 분의 (최댓값 - 최솟값)\nO: 목표 초과 = 필요 인원을 넘긴 배정 수 (수요가 없는 슬롯의 배정 포함)",
       "properties": {
         "D": {
           "title": "D",
@@ -86,6 +181,7 @@
       "type": "object"
     },
     "ShortageOut": {
+      "description": "수요를 채우지 못한 (날짜, 근무). missing_count 는 부족 인원,\nmissing_role 은 배정되지 못한 필수 자격 (충족되었으면 빈 문자열).",
       "properties": {
         "date": {
           "format": "date",
@@ -123,8 +219,58 @@
       ],
       "title": "ShortageOut",
       "type": "object"
+    },
+    "SuggestionOut": {
+      "description": "INFEASIBLE 일 때의 해결책 제안 (자동 적용되지 않음, 관리자 승인용).\nR(해제할 확정 배정 수) -> D -> P -> F -> O 순으로 최적화해, 최소 건수의 해제로 가장 좋은 근무표가 되는 안을 고른다.\n법정 하드 제약은 완화하지 않으며 is_locked 배정은 해제하지 않는다.",
+      "properties": {
+        "status": {
+          "enum": [
+            "OPTIMAL",
+            "FEASIBLE"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "released_assignments": {
+          "description": "해제를 제안하는 확정 배정 (최소 건수)",
+          "items": {
+            "$ref": "#/$defs/FixedRef"
+          },
+          "title": "Released Assignments",
+          "type": "array"
+        },
+        "objective": {
+          "$ref": "#/$defs/ObjectiveValues",
+          "description": "해제 후 근무표의 목표값"
+        },
+        "assignments": {
+          "description": "해제 후 근무표",
+          "items": {
+            "$ref": "#/$defs/AssignmentOut"
+          },
+          "title": "Assignments",
+          "type": "array"
+        },
+        "shortages": {
+          "items": {
+            "$ref": "#/$defs/ShortageOut"
+          },
+          "title": "Shortages",
+          "type": "array"
+        }
+      },
+      "required": [
+        "status",
+        "released_assignments",
+        "objective",
+        "assignments",
+        "shortages"
+      ],
+      "title": "SuggestionOut",
+      "type": "object"
     }
   },
+  "description": "POST /internal/v1/solve 응답 본문.\nstatus:\n  OPTIMAL     모든 목표 단계에서 최적이 증명됨\n  FEASIBLE    해는 찾았지만 시간 한도로 최적성 미증명\n  INFEASIBLE  확정 배정이 하드 제약과 충돌 -> objective=null, assignments=[], conflicts·suggestion 참고\n  UNKNOWN     시간 한도 안에 해도 불가능 증명도 못 함\ndemo_only: 법령 미확정 또는 규칙 미승인 입력으로 계산한 결과면 true (운영 적용 금지).",
   "properties": {
     "mode": {
       "enum": [
@@ -179,6 +325,27 @@
       },
       "title": "Employee Summary",
       "type": "array"
+    },
+    "conflicts": {
+      "default": [],
+      "description": "status=INFEASIBLE 일 때 원인. 그 외에는 빈 배열",
+      "items": {
+        "$ref": "#/$defs/ConflictOut"
+      },
+      "title": "Conflicts",
+      "type": "array"
+    },
+    "suggestion": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SuggestionOut"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "INFEASIBLE 일 때 확정 배정 해제 제안 (자동 적용 아님). 잠금 배정끼리 충돌하면 null"
     },
     "solve_time_ms": {
       "title": "Solve Time Ms",

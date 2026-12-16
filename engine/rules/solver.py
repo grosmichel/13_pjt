@@ -11,6 +11,7 @@ from datetime import date, timedelta
 from ortools.sat.python import cp_model
 
 from engine.rules.constraints import add_hard_constraints
+from engine.rules.diagnostics import check_fixed_conflicts, find_conflicts_by_assumptions, fixed_ref
 from engine.rules.objectives import build_generate_objectives
 
 DEFAULT_RULES = {"min_rest_minutes": 11 * 60, "max_consecutive_days": 6}
@@ -118,6 +119,10 @@ def build_index(model, request):
         (emp_pos[f["emp_id"]], date_pos[f["date"]], f["shift_code"])
         for f in request.get("fixed_assignments", [])
     ]
+    locked_keys = {
+        (emp_pos[f["emp_id"]], date_pos[f["date"]], f["shift_code"])
+        for f in request.get("fixed_assignments", []) if f.get("is_locked")
+    }
 
     # 가용 시간대 안에 완전히 들어가는 근무만 후보 변수로 만든다 (+ 고정 배정은 항상 포함)
     candidate_keys = set(fixed_keys)
@@ -157,6 +162,7 @@ def build_index(model, request):
         "rules": rules,
         "x": x,
         "fixed_keys": fixed_keys,
+        "locked_keys": locked_keys,
         "keys_by_emp_day": keys_by_emp_day,
         "keys_by_emp_week": keys_by_emp_week,
         "keys_by_slot": keys_by_slot,
@@ -211,7 +217,51 @@ def is_demo_only(request):
     return (not law.get("confirmed", False)) or (not rules.get("approved", False))
 
 
-def build_response(request, idx, status, solver, elapsed_ms):
+def diagnose_infeasibility(request, idx, time_limit_seconds):
+    """INFEASIBLE 원인 목록. 규칙 검사로 못 찾으면 CP-SAT assumption 으로 충돌 집합을 찾는다."""
+    conflicts = check_fixed_conflicts(idx)
+    if conflicts:
+        return conflicts
+    model = cp_model.CpModel()
+    probe_idx = build_index(model, request)
+    add_hard_constraints(model, probe_idx, include_fixed=False)
+    return find_conflicts_by_assumptions(model, probe_idx, time_limit_seconds)
+
+
+def build_release_term(model, idx):
+    """해제(=배정하지 않음)되는 비잠금 확정 배정 수. 잠금(is_locked) 배정은 하드 고정."""
+    for key in idx["locked_keys"]:
+        model.Add(idx["x"][key] == 1)
+    releasable = sorted(set(idx["fixed_keys"]) - idx["locked_keys"])
+    return sum(1 - idx["x"][k] for k in releasable)
+
+
+def suggest_releases(request, time_limit_seconds):
+    """확정 배정을 최소 건수만 해제해 해를 만드는 제안. 우선순위: R(해제 수) -> D -> P -> F -> O.
+    법정 하드 제약은 그대로 유지한다. 잠금 배정끼리 충돌하면 제안 불가(None)."""
+    model = cp_model.CpModel()
+    idx = build_index(model, request)
+    add_hard_constraints(model, idx, include_fixed=False)
+    stages = [("R", build_release_term(model, idx))] + build_generate_objectives(model, idx)
+    status, solver = solve_lexicographic(model, idx, stages, time_limit_seconds)
+    if solver is None:
+        return None
+
+    plan = build_response(request, idx, status, solver, 0)
+    released = [
+        fixed_ref(idx, k) for k in sorted(set(idx["fixed_keys"]) - idx["locked_keys"])
+        if not solver.Value(idx["x"][k])
+    ]
+    return {
+        "status": status,
+        "released_assignments": released,
+        "objective": plan["objective"],
+        "assignments": plan["assignments"],
+        "shortages": plan["shortages"],
+    }
+
+
+def build_response(request, idx, status, solver, elapsed_ms, conflicts=None, suggestion=None):
     response = {
         "mode": "GENERATE",
         "status": status,
@@ -220,6 +270,8 @@ def build_response(request, idx, status, solver, elapsed_ms):
         "assignments": [],
         "shortages": [],
         "employee_summary": [],
+        "conflicts": conflicts or [],
+        "suggestion": suggestion,
         "solve_time_ms": elapsed_ms,
     }
     if solver is None:
@@ -293,5 +345,9 @@ def solve_generate(request):
     stages = build_generate_objectives(model, idx)
     time_limit = request.get("time_limit_seconds") or DEFAULT_TIME_LIMIT_SECONDS
     status, solver = solve_lexicographic(model, idx, stages, time_limit)
+    conflicts, suggestion = [], None
+    if status == "INFEASIBLE":
+        conflicts = diagnose_infeasibility(request, idx, time_limit)
+        suggestion = suggest_releases(request, time_limit)
     elapsed_ms = int((time.perf_counter() - started) * 1000)
-    return build_response(request, idx, status, solver, elapsed_ms)
+    return build_response(request, idx, status, solver, elapsed_ms, conflicts, suggestion)
