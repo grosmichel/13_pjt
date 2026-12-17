@@ -15,3 +15,4 @@ def solve(request: SolveRequest):
         return solve_generate(request.model_dump(mode="json"))
     except SolveInputError as exc:
         raise HTTPException(status_code=422, detail=exc.args[0])
+

@@ -9,6 +9,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
+DateType = date  # 필드 이름이 date 인 모델에서 타입 이름이 가려지지 않도록 쓰는 별칭
+
 
 class Horizon(BaseModel):
     """근무표 생성 기간 (시작일·종료일 포함, YYYY-MM-DD, Asia/Seoul).
@@ -26,12 +28,28 @@ class LawVersion(BaseModel):
     confirmed: bool = False
 
 
+class BreakTier(BaseModel):
+    """휴게 기준 한 단계: 실근로가 work_minutes 이상이면 휴게가 break_minutes 이상이어야 한다."""
+
+    work_minutes: int = Field(gt=0)
+    break_minutes: int = Field(gt=0)
+
+
 class Rules(BaseModel):
     """사내·법정 하드 제약 파라미터. 값이 null 이면 엔진 기본값을 쓴다.
     하드 제약은 어떤 경우에도 완화하지 않는다. approved=false(미승인 규칙)이면 demo_only=true."""
 
     min_rest_minutes: Optional[int] = Field(default=None, ge=0, description="근무 간 최소 휴식(분). 기본 660")
     max_consecutive_days: Optional[int] = Field(default=None, ge=1, description="최대 연속 근무일. 기본 6")
+    max_daily_minutes: Optional[int] = Field(
+        default=None, gt=0, description="1일 최대 실근로(분). null 이면 미적용. 법령 근거 값은 관리자가 승인한 값을 Django 가 넣어 준다"
+    )
+    max_weekly_minutes: Optional[int] = Field(
+        default=None, gt=0, description="법정 주 최대 실근로(분). 직원별 max_weekly_minutes 와 둘 중 작은 값 적용. null 이면 미적용"
+    )
+    break_tiers: Optional[list[BreakTier]] = Field(
+        default=None, description="근무 유형의 법정 최소 휴게 기준. 위반하는 근무 유형이 있으면 요청을 422 로 거절. null 이면 미적용"
+    )
     approved: bool = Field(default=False, description="규칙 세트가 승인되었는지. false 면 demo_only=true")
 
 
@@ -107,7 +125,8 @@ class FixedAssignment(FixedRef):
 class SolveRequest(BaseModel):
     """POST /internal/v1/solve 요청 본문. 엔진은 이 스냅샷만으로 계산하며 DB 에 접근하지 않는다.
     mode: 현재 GENERATE 만 구현 (LEAVE_CHECK, REPAIR 는 501).
-    time_limit_seconds: 전체 계산 시간 한도. INFEASIBLE 시 해제안 계산으로 최대 2배까지 걸릴 수 있다.
+    time_limit_seconds: 계산 1회의 시간 한도 (기본 60초). 최적이 증명되면 그 전에 끝난다.
+      INFEASIBLE 시 해제안·휴게 보정안, 부족 시 추가 근무 요청안 계산으로 응답은 최대 약 2배까지 걸릴 수 있다.
     입력 참조 오류(없는 직원·근무 코드, 기간 밖 날짜 등)는 422 로 거절된다."""
 
     mode: Literal["GENERATE", "LEAVE_CHECK", "REPAIR"]
@@ -119,7 +138,7 @@ class SolveRequest(BaseModel):
     demands: list[Demand] = []
     availability: list[Availability] = Field(default=[], description="항목이 없는 (직원, 날짜)는 근무 불가")
     fixed_assignments: list[FixedAssignment] = []
-    time_limit_seconds: float = Field(default=10, ge=0.5, le=120)
+    time_limit_seconds: float = Field(default=60, ge=0.5, le=120)
 
 
 class ObjectiveValues(BaseModel):
@@ -169,29 +188,44 @@ class ConflictOut(BaseModel):
     """INFEASIBLE 원인 한 건: 어떤 확정 배정들이 어떤 하드 제약을 위반하는지.
     constraint 종류:
       ONE_SHIFT_PER_DAY     하루 2건 이상 확정 (actual=건수, limit=1)
+      MAX_DAILY_MINUTES     확정 근무의 실근로가 1일 최대를 초과 (분)
       WEEKLY_MINUTES        주간 실근로시간 초과 (분)
       MIN_REST              연속된 두 날 근무 사이 휴식 부족 (분)
       MAX_CONSECUTIVE_DAYS  연속 근무일 초과 (일)
-      UNKNOWN               규칙 검사로 특정하지 못해 CP-SAT 으로 찾은 충돌 집합 (actual/limit=null)"""
+      MIN_BREAK             근무 유형의 휴게가 법정 최소 미만 (분, shift_code 에 근무 코드, 확정 배정 없음)
+      DEMAND_SHORTAGE       하드 제약을 지키면 (date, shift_code) 수요를 못 채움 (actual=배정 가능 인원, limit=필요 인원).
+                            해결은 suggestion.extra_assignments(추가 근무 요청안) 참고"""
 
-    constraint: Literal["ONE_SHIFT_PER_DAY", "WEEKLY_MINUTES", "MIN_REST", "MAX_CONSECUTIVE_DAYS", "UNKNOWN"]
-    emp_id: str = Field(description="UNKNOWN 이면 빈 문자열 (여러 직원에 걸칠 수 있음)")
+    constraint: Literal[
+        "ONE_SHIFT_PER_DAY", "MAX_DAILY_MINUTES", "WEEKLY_MINUTES", "MIN_REST", "MAX_CONSECUTIVE_DAYS", "MIN_BREAK",
+        "DEMAND_SHORTAGE",
+    ]
+    emp_id: str = Field(description="MIN_BREAK / DEMAND_SHORTAGE 이면 빈 문자열")
     fixed_assignments: list[FixedRef] = Field(description="충돌에 관여한 확정 배정")
-    actual_value: Optional[int] = Field(description="위반 값 (건수/분/일). UNKNOWN 이면 null")
-    limit_value: Optional[int] = Field(description="허용 한도. UNKNOWN 이면 null")
+    actual_value: Optional[int] = Field(description="위반 값 (건수/분/일/인원)")
+    limit_value: Optional[int] = Field(description="허용 한도")
     message: str
+    shift_code: str = Field(default="", description="MIN_BREAK / DEMAND_SHORTAGE 일 때 근무 유형 코드")
+    date: Optional[DateType] = Field(default=None, description="DEMAND_SHORTAGE 일 때 날짜")
 
 
 class SuggestionOut(BaseModel):
-    """INFEASIBLE 일 때의 해결책 제안 (자동 적용되지 않음, 관리자 승인용).
-    R(해제할 확정 배정 수) -> D -> P -> F -> O 순으로 최적화해, 최소 건수의 해제로 가장 좋은 근무표가 되는 안을 고른다.
-    법정 하드 제약은 완화하지 않으며 is_locked 배정은 해제하지 않는다."""
+    """INFEASIBLE 일 때의 최선 해결책 (자동 적용되지 않음, 관리자 승인용). 원인에 따라:
+      - 확정 배정 충돌: R(해제할 확정 배정 수) -> D -> A(근무 가능 시간대 밖 확정 배정 유지 수) -> P -> F -> O 로
+        최소 해제안 (released_assignments). 해제 건수가 같으면 가능 시간대 밖 배정을 먼저 푼다. is_locked 는 해제 안 함
+      - 근무 유형 휴게 부족(MIN_BREAK): 시각은 그대로 두고 휴게만 법정 최소로 늘린 근무 유형 (shift_adjustments)
+      - 수요 부족(DEMAND_SHORTAGE): 근무 가능 제출이 없는 날(휴무일)에 추가 근무를 요청하는 최소안 (extra_assignments).
+        D(부족) -> R(요청 수) -> P -> F -> O 로 최적화. 그래도 남는 shortages 는 인원 자체 부족(채용 필요)
+    어느 경우든 법정·정책 하드 제약은 완화하지 않는다. assignments 는 해결책을 반영한 근무표."""
 
     status: Literal["OPTIMAL", "FEASIBLE"]
-    released_assignments: list[FixedRef] = Field(description="해제를 제안하는 확정 배정 (최소 건수)")
+    released_assignments: list[FixedRef] = Field(default=[], description="해제를 제안하는 확정 배정 (최소 건수)")
+    shift_adjustments: list[ShiftDef] = Field(default=[], description="휴게를 고친 근무 유형 (바뀐 것만)")
+    extra_assignments: list[FixedRef] = Field(default=[], description="추가 근무를 요청할 (날짜, 직원, 근무)")
     objective: ObjectiveValues = Field(description="해제 후 근무표의 목표값")
     assignments: list[AssignmentOut] = Field(description="해제 후 근무표")
     shortages: list[ShortageOut]
+    employee_summary: list[EmployeeSummary] = Field(default=[], description="해결책 근무표 기준 직원별 집계")
 
 
 class SolveResponse(BaseModel):
@@ -199,7 +233,8 @@ class SolveResponse(BaseModel):
     status:
       OPTIMAL     모든 목표 단계에서 최적이 증명됨
       FEASIBLE    해는 찾았지만 시간 한도로 최적성 미증명
-      INFEASIBLE  확정 배정이 하드 제약과 충돌 -> objective=null, assignments=[], conflicts·suggestion 참고
+      INFEASIBLE  하드 제약(법령·정책)을 지키며 근무표를 완성할 수 없음 (확정 배정 충돌, 근무 유형 휴게 위반, 수요 부족)
+                  -> objective=null, assignments=[], 원인은 conflicts(+ shortages), 최선 해결책은 suggestion
       UNKNOWN     시간 한도 안에 해도 불가능 증명도 못 함
     demo_only: 법령 미확정 또는 규칙 미승인 입력으로 계산한 결과면 true (운영 적용 금지)."""
 
@@ -214,4 +249,5 @@ class SolveResponse(BaseModel):
     suggestion: Optional[SuggestionOut] = Field(
         default=None, description="INFEASIBLE 일 때 확정 배정 해제 제안 (자동 적용 아님). 잠금 배정끼리 충돌하면 null"
     )
+    warnings: list[str] = Field(default=[], description="참고용 안내 메시지. 현재는 항상 빈 리스트")
     solve_time_ms: int

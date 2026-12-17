@@ -4,13 +4,12 @@
 따라서 INFEASIBLE 은 "확정 배정(fixed_assignments)끼리 하드 제약을 위반"할 때만 생기며,
 아래 check_* 함수가 제약별로 확정 배정만 검사해 위반을 빠짐없이 찾는다.
 
-향후 하한 제약(최소 근무시간 등)이 추가돼 위 성질이 깨지면 check_* 로는 원인이 안 잡힐 수 있다.
-그때는 find_conflicts_by_assumptions() 가 CP-SAT assumption 으로 충돌하는 확정 배정 집합을 찾는다
-(제약 이름은 알 수 없으므로 constraint="UNKNOWN").
+향후 하한 제약(최소 근무시간 등)이 추가돼 위 성질이 깨지면 check_* 로는 원인이 안 잡힐 수 있다
+(그때는 해당 제약용 check_* 를 추가한다).
 """
 from datetime import timedelta
 
-from ortools.sat.python import cp_model
+from engine.rules.constraints import weekly_limit
 
 
 def fixed_ref(idx, key):
@@ -63,7 +62,7 @@ def check_weekly_minutes(idx):
     conflicts = []
     for (e, week), keys in group_fixed(idx, "emp_week").items():
         total = sum(idx["worked"][k[2]] for k in keys)
-        limit = idx["employees"][e]["max_weekly_minutes"]
+        limit = weekly_limit(idx, e)
         if total > limit:
             emp_id = idx["employees"][e]["emp_id"]
             conflicts.append(make_conflict(
@@ -120,31 +119,52 @@ def check_max_consecutive_days(idx):
     return conflicts
 
 
+# 5) 1일 최대 실근로
+def check_max_daily_minutes(idx):
+    conflicts = []
+    limit = idx["rules"].get("max_daily_minutes")
+    if not limit:
+        return conflicts
+    for key in sorted(set(idx["fixed_keys"])):
+        worked = idx["worked"][key[2]]
+        if worked > limit:
+            emp_id = idx["employees"][key[0]]["emp_id"]
+            conflicts.append(make_conflict(
+                "MAX_DAILY_MINUTES", emp_id, [fixed_ref(idx, key)], worked, limit,
+                f"{emp_id} 의 {idx['dates'][key[1]].isoformat()} 확정 근무 {key[2]} 실근로 {worked}분이 "
+                f"1일 최대 {limit}분을 초과합니다.",
+            ))
+    return conflicts
+
+
 def check_fixed_conflicts(idx):
     return (
         check_one_shift_per_day(idx)
+        + check_max_daily_minutes(idx)
         + check_weekly_minutes(idx)
         + check_min_rest(idx)
         + check_max_consecutive_days(idx)
     )
 
 
-def find_conflicts_by_assumptions(model, idx, time_limit_seconds):
-    """확정 배정 고정 제약 없이 만든 model 에 확정 배정을 assumption 으로 넣어 충돌 집합을 찾는다."""
-    fixed = sorted(set(idx["fixed_keys"]))
-    if not fixed:
-        return []
-    by_index = {idx["x"][k].Index(): k for k in fixed}
-    model.AddAssumptions([idx["x"][k] for k in fixed])
-    solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = time_limit_seconds
-    solver.parameters.num_search_workers = 1  # assumption 코어 추출은 단일 워커에서만 보장된다
-    if solver.Solve(model) != cp_model.INFEASIBLE:
-        return []
-    core = [by_index[i] for i in solver.SufficientAssumptionsForInfeasibility() if i in by_index]
-    if not core:
-        return []
-    return [make_conflict(
-        "UNKNOWN", "", [fixed_ref(idx, k) for k in sorted(core)], None, None,
-        f"확정 배정 {len(core)}건을 동시에 만족할 수 없습니다 (제약 종류 미상, 아래 배정 중 일부 조정 필요).",
-    )]
+# ---------------------------------------------------------------- 근무 유형 휴게 (법령 휴게 기준)
+
+def required_break(worked, tiers):
+    return max((t["break_minutes"] for t in tiers or [] if worked >= t["work_minutes"]), default=0)
+
+
+def check_shift_breaks(shifts, tiers):
+    """근무 유형별 휴게가 실근로에 맞는 법정 최소 휴게 이상인지. tiers 가 없으면 검사하지 않는다."""
+    conflicts = []
+    for s in shifts:
+        worked = s["end_minute"] - s["start_minute"] - s["break_minutes"]
+        required = required_break(worked, tiers)
+        if s["break_minutes"] < required:
+            conflict = make_conflict(
+                "MIN_BREAK", "", [], s["break_minutes"], required,
+                f"근무 {s['code']}: 실근로 {worked}분에는 휴게 {required}분 이상이 필요하지만 {s['break_minutes']}분입니다.",
+            )
+            conflict["shift_code"] = s["code"]
+            conflicts.append(conflict)
+    return conflicts
+

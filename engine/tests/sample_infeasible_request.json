@@ -11,6 +11,18 @@
   "rules": {
     "min_rest_minutes": 660,
     "max_consecutive_days": 6,
+    "max_daily_minutes": 480,
+    "max_weekly_minutes": 2400,
+    "break_tiers": [
+      {
+        "work_minutes": 240,
+        "break_minutes": 30
+      },
+      {
+        "work_minutes": 480,
+        "break_minutes": 60
+      }
+    ],
     "approved": false
   },
   "shifts": [
@@ -38,13 +50,13 @@
       "emp_id": "EMP_01",
       "name": "김매니저",
       "role": "MANAGER",
-      "max_weekly_minutes": 3120
+      "max_weekly_minutes": 2400
     },
     {
       "emp_id": "EMP_02",
       "name": "이매니저",
       "role": "MANAGER",
-      "max_weekly_minutes": 3120
+      "max_weekly_minutes": 840
     },
     {
       "emp_id": "EMP_03",
@@ -56,13 +68,13 @@
       "emp_id": "EMP_04",
       "name": "박직원",
       "role": "STAFF",
-      "max_weekly_minutes": 3120
+      "max_weekly_minutes": 2400
     },
     {
       "emp_id": "EMP_05",
       "name": "최직원",
       "role": "STAFF",
-      "max_weekly_minutes": 3120
+      "max_weekly_minutes": 2400
     },
     {
       "emp_id": "EMP_06",
@@ -81,6 +93,12 @@
       "name": "윤알바",
       "role": "STAFF",
       "max_weekly_minutes": 1260
+    },
+    {
+      "emp_id": "EMP_09",
+      "name": "한직원",
+      "role": "STAFF",
+      "max_weekly_minutes": 2400
     }
   ],
   "demands": [
@@ -757,8 +775,103 @@
         }
       ],
       "preferred_shift_codes": []
+    },
+    {
+      "emp_id": "EMP_09",
+      "date": "2026-12-28",
+      "windows": [
+        {
+          "start_minute": 420,
+          "end_minute": 1320
+        }
+      ],
+      "preferred_shift_codes": [
+        "E"
+      ]
+    },
+    {
+      "emp_id": "EMP_09",
+      "date": "2026-12-29",
+      "windows": [
+        {
+          "start_minute": 420,
+          "end_minute": 1320
+        }
+      ],
+      "preferred_shift_codes": [
+        "D"
+      ]
+    },
+    {
+      "emp_id": "EMP_09",
+      "date": "2026-12-30",
+      "windows": [
+        {
+          "start_minute": 420,
+          "end_minute": 1320
+        }
+      ],
+      "preferred_shift_codes": [
+        "D"
+      ]
+    },
+    {
+      "emp_id": "EMP_09",
+      "date": "2026-12-31",
+      "windows": [
+        {
+          "start_minute": 420,
+          "end_minute": 1320
+        }
+      ],
+      "preferred_shift_codes": [
+        "E"
+      ]
+    },
+    {
+      "emp_id": "EMP_09",
+      "date": "2027-01-01",
+      "windows": [
+        {
+          "start_minute": 420,
+          "end_minute": 1320
+        }
+      ],
+      "preferred_shift_codes": []
+    },
+    {
+      "emp_id": "EMP_09",
+      "date": "2027-01-03",
+      "windows": [
+        {
+          "start_minute": 420,
+          "end_minute": 1320
+        }
+      ],
+      "preferred_shift_codes": [
+        "D"
+      ]
     }
   ],
-  "fixed_assignments": [],
+  "fixed_assignments": [
+    {
+      "date": "2026-12-28",
+      "emp_id": "EMP_02",
+      "shift_code": "E",
+      "is_locked": false
+    },
+    {
+      "date": "2026-12-29",
+      "emp_id": "EMP_02",
+      "shift_code": "E",
+      "is_locked": false
+    },
+    {
+      "date": "2026-12-30",
+      "emp_id": "EMP_02",
+      "shift_code": "E",
+      "is_locked": false
+    }
+  ],
   "time_limit_seconds": 10
 }

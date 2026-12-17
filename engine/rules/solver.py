@@ -5,17 +5,31 @@ DB 에는 접근하지 않는다. 모든 시간은 정수 분.
 
 사전식 최적화: 목표 항을 우선순위대로 하나씩 최소화하고, 얻은 최적값을 상한 제약으로 고정한 뒤 다음 항으로 넘어간다.
 """
+import copy
 import time
 from datetime import date, timedelta
 
 from ortools.sat.python import cp_model
 
 from engine.rules.constraints import add_hard_constraints
-from engine.rules.diagnostics import check_fixed_conflicts, find_conflicts_by_assumptions, fixed_ref
+from engine.rules.diagnostics import (
+    check_fixed_conflicts,
+    check_shift_breaks,
+    fixed_ref,
+    required_break,
+)
 from engine.rules.objectives import build_generate_objectives
 
-DEFAULT_RULES = {"min_rest_minutes": 11 * 60, "max_consecutive_days": 6}
-DEFAULT_TIME_LIMIT_SECONDS = 10
+# 회사 정책 기본값(휴식·연속근무). 법령 근거 규칙(일/주 최대, 휴게)은 기본 미적용(None)이며
+# 승인 규칙이 요청 rules 로 들어올 때만 적용한다 (엔진에 법령 값을 하드코딩하지 않는다).
+DEFAULT_RULES = {
+    "min_rest_minutes": 11 * 60,
+    "max_consecutive_days": 6,
+    "max_daily_minutes": None,
+    "max_weekly_minutes": None,
+    "break_tiers": None,
+}
+DEFAULT_TIME_LIMIT_SECONDS = 60
 
 STATUS_NAMES = {
     cp_model.OPTIMAL: "OPTIMAL",
@@ -125,15 +139,16 @@ def build_index(model, request):
     }
 
     # 가용 시간대 안에 완전히 들어가는 근무만 후보 변수로 만든다 (+ 고정 배정은 항상 포함)
-    candidate_keys = set(fixed_keys)
+    available_keys = set()
     non_preferred_keys = []
     for (e, d), av in avail_by_emp_day.items():
         preferred = set(av.get("preferred_shift_codes", []))
         for code, shift in shifts.items():
             if shift_fits_windows(shift, av.get("windows", [])):
-                candidate_keys.add((e, d, code))
+                available_keys.add((e, d, code))
                 if preferred and code not in preferred:
                     non_preferred_keys.append((e, d, code))
+    candidate_keys = available_keys | set(fixed_keys)
 
     demand_by_slot = {(date_pos[dm["date"]], dm["shift_code"]): dm for dm in request.get("demands", [])}
 
@@ -163,11 +178,13 @@ def build_index(model, request):
         "x": x,
         "fixed_keys": fixed_keys,
         "locked_keys": locked_keys,
+        "unavailable_fixed_keys": sorted(set(fixed_keys) - available_keys),
         "keys_by_emp_day": keys_by_emp_day,
         "keys_by_emp_week": keys_by_emp_week,
         "keys_by_slot": keys_by_slot,
         "keys_by_emp": keys_by_emp,
         "demand_by_slot": demand_by_slot,
+        "week_of_day": [(day - timedelta(days=day.weekday())).isoformat() for day in dates],
         "non_preferred_keys": non_preferred_keys,
         "no_demand_keys": no_demand_keys,
         "max_possible_minutes": len(dates) * max(worked.values(), default=0),
@@ -183,14 +200,16 @@ def add_solution_hints(model, solver, idx):
 
 
 def solve_lexicographic(model, idx, stages, time_limit_seconds):
-    """stages: [(name, expr)] -> (status 이름, 마지막으로 해를 낸 solver 또는 None)"""
-    per_stage = max(time_limit_seconds / len(stages), 0.5)
+    """stages: [(name, expr)] -> (status 이름, 마지막으로 해를 낸 solver 또는 None)
+    시간 배분: 남은 시간을 남은 단계 수로 나눈다. 일찍 최적이 증명된 단계의 남는 시간은 뒤 단계가 쓴다."""
+    deadline = time.perf_counter() + time_limit_seconds
     overall = "OPTIMAL"
     best_solver = None
-    for name, expr in stages:
+    for position, (name, expr) in enumerate(stages):
         model.Minimize(expr)
         solver = cp_model.CpSolver()
-        solver.parameters.max_time_in_seconds = per_stage
+        remaining = deadline - time.perf_counter()
+        solver.parameters.max_time_in_seconds = max(remaining / (len(stages) - position), 0.5)
         solver.parameters.num_search_workers = 8
         status = solver.Solve(model)
 
@@ -217,17 +236,6 @@ def is_demo_only(request):
     return (not law.get("confirmed", False)) or (not rules.get("approved", False))
 
 
-def diagnose_infeasibility(request, idx, time_limit_seconds):
-    """INFEASIBLE 원인 목록. 규칙 검사로 못 찾으면 CP-SAT assumption 으로 충돌 집합을 찾는다."""
-    conflicts = check_fixed_conflicts(idx)
-    if conflicts:
-        return conflicts
-    model = cp_model.CpModel()
-    probe_idx = build_index(model, request)
-    add_hard_constraints(model, probe_idx, include_fixed=False)
-    return find_conflicts_by_assumptions(model, probe_idx, time_limit_seconds)
-
-
 def build_release_term(model, idx):
     """해제(=배정하지 않음)되는 비잠금 확정 배정 수. 잠금(is_locked) 배정은 하드 고정."""
     for key in idx["locked_keys"]:
@@ -236,13 +244,19 @@ def build_release_term(model, idx):
     return sum(1 - idx["x"][k] for k in releasable)
 
 
+def build_unavailable_kept_term(idx):
+    """유지되는 확정 배정 중 직원의 근무 가능 시간대를 벗어난 건수 (해제 대상 동점 시 이쪽을 먼저 푼다)."""
+    return sum(idx["x"][k] for k in idx["unavailable_fixed_keys"])
+
+
 def suggest_releases(request, time_limit_seconds):
-    """확정 배정을 최소 건수만 해제해 해를 만드는 제안. 우선순위: R(해제 수) -> D -> P -> F -> O.
+    """확정 배정을 최소 건수만 해제해 해를 만드는 제안. 우선순위: R(해제 수) -> D -> A(가능 시간대 밖 유지 수) -> P -> F -> O.
     법정 하드 제약은 그대로 유지한다. 잠금 배정끼리 충돌하면 제안 불가(None)."""
     model = cp_model.CpModel()
     idx = build_index(model, request)
     add_hard_constraints(model, idx, include_fixed=False)
-    stages = [("R", build_release_term(model, idx))] + build_generate_objectives(model, idx)
+    objectives = build_generate_objectives(model, idx)
+    stages = [("R", build_release_term(model, idx)), objectives[0], ("A", build_unavailable_kept_term(idx))] + objectives[1:]
     status, solver = solve_lexicographic(model, idx, stages, time_limit_seconds)
     if solver is None:
         return None
@@ -255,10 +269,148 @@ def suggest_releases(request, time_limit_seconds):
     return {
         "status": status,
         "released_assignments": released,
+        "shift_adjustments": [],
+        "extra_assignments": [],
         "objective": plan["objective"],
         "assignments": plan["assignments"],
         "shortages": plan["shortages"],
+        "employee_summary": plan["employee_summary"],
     }
+
+
+def adjust_shift_breaks(shifts, tiers):
+    """근무 시작·종료 시각은 그대로 두고, 원래 실근로에 해당하는 법정 휴게로 늘린다 (실근로가 줄어든다).
+    휴게를 1분씩만 늘려 실근로를 기준선 아래로 내리는 식의 '기준 회피' 보정은 하지 않는다.
+    -> (전체 근무 유형, 바뀐 근무 유형만)"""
+    adjusted, changed = [], []
+    for s in shifts:
+        span = s["end_minute"] - s["start_minute"]
+        brk = max(s["break_minutes"], required_break(span - s["break_minutes"], tiers))
+        while brk < span and brk < required_break(span - brk, tiers):  # 안전장치 (기준이 단조가 아닐 때)
+            brk += 1
+        new = dict(s, break_minutes=brk)
+        adjusted.append(new)
+        if brk != s["break_minutes"]:
+            changed.append(new)
+    return adjusted, changed
+
+
+def suggest_shift_adjustments(request, tiers, time_limit_seconds):
+    """휴게를 고친 근무 유형으로 다시 계산한 최선 근무표 (부족이 남으면 추가 근무 요청 포함). 해가 없으면 None."""
+    adjusted, changed = adjust_shift_breaks(request["shifts"], tiers)
+    adjusted_request = dict(request, shifts=adjusted)
+    plan = best_plan(adjusted_request, time_limit_seconds, solve_core(adjusted_request, time_limit_seconds))
+    if plan is not None:
+        plan["shift_adjustments"] = changed
+    return plan
+
+
+def add_open_availability(request):
+    """근무 가능 제출이 없는 (직원, 날짜)를 '추가 근무 요청 후보'로 하루 전체 가용 처리한 사본과 그 목록."""
+    probe = copy.deepcopy(request)
+    existing = {(a["emp_id"], a["date"]) for a in probe.get("availability", [])}
+    start = date.fromisoformat(request["horizon"]["start_date"])
+    end = date.fromisoformat(request["horizon"]["end_date"])
+    extra_pairs = set()
+    for emp in request["employees"]:
+        for day in date_range(start, end):
+            pair = (emp["emp_id"], day.isoformat())
+            if pair in existing:
+                continue
+            extra_pairs.add(pair)
+            probe.setdefault("availability", []).append({
+                "emp_id": pair[0], "date": pair[1],
+                "windows": [{"start_minute": 0, "end_minute": 24 * 60}], "preferred_shift_codes": [],
+            })
+    return probe, extra_pairs
+
+
+def suggest_extra_staffing(request, time_limit_seconds, base_response):
+    """부족(D>0)을 메우기 위한 최소 추가 근무 요청. 법정·정책 하드 제약은 그대로 유지한다.
+    우선순위: D(부족) -> R(휴무일 추가 근무 요청 수) -> P -> F -> O
+    탐색 축소: 추가 근무 후보는 본 계산에서 부족이 난 (날짜, 근무) 슬롯으로만 두고, 본 계산 해를 시작점(hint)으로 쓴다."""
+    probe, extra_pairs = add_open_availability(request)
+    model = cp_model.CpModel()
+    idx = build_index(model, probe)
+    add_hard_constraints(model, idx)
+
+    short_slots = {(s["date"], s["shift_code"]) for s in base_response["shortages"]}
+    base_keys = {(a["emp_id"], a["date"], a["shift_code"]) for a in base_response["assignments"]}
+    extra_keys = []
+    for k, var in idx["x"].items():
+        emp_id, day, code = idx["employees"][k[0]]["emp_id"], idx["dates"][k[1]].isoformat(), k[2]
+        if (emp_id, day) in extra_pairs:
+            if (day, code) in short_slots:
+                extra_keys.append(k)
+            else:
+                model.Add(var == 0)
+        model.AddHint(var, int((emp_id, day, code) in base_keys))
+
+    objectives = build_generate_objectives(model, idx)
+    stages = [objectives[0], ("R", sum(idx["x"][k] for k in extra_keys))] + objectives[1:]
+    status, solver = solve_lexicographic(model, idx, stages, time_limit_seconds)
+    if solver is None:
+        return None
+    plan = build_response(probe, idx, status, solver, 0)
+    return {
+        "status": status,
+        "extra_assignments": [fixed_ref(idx, k) for k in sorted(extra_keys) if solver.Value(idx["x"][k])],
+        "objective": plan["objective"],
+        "assignments": plan["assignments"],
+        "shortages": plan["shortages"],
+        "employee_summary": plan["employee_summary"],
+    }
+
+
+def best_plan(request, time_limit_seconds, base_response):
+    """하드 제약을 지키는 최선 근무표. 부족이 남으면 휴무일 추가 근무 요청을 최소로 더한 안. 해가 없으면 None."""
+    if base_response["objective"] is None:
+        return None
+    plan = {
+        "status": base_response["status"],
+        "released_assignments": [],
+        "shift_adjustments": [],
+        "extra_assignments": [],
+        "objective": base_response["objective"],
+        "assignments": base_response["assignments"],
+        "shortages": base_response["shortages"],
+        "employee_summary": base_response["employee_summary"],
+    }
+    if base_response["objective"]["D"] > 0:
+        staffing = suggest_extra_staffing(request, time_limit_seconds, base_response)
+        if staffing is not None:
+            plan.update(staffing)
+    return plan
+
+
+def demand_conflicts(shortages):
+    """부족 슬롯마다 DEMAND_SHORTAGE 원인 1건."""
+    conflicts = []
+    for s in shortages:
+        parts = []
+        if s["missing_count"]:
+            parts.append(f"필요 {s['required_count']}명 중 {s['assigned_count']}명만 배정 가능({s['missing_count']}명 부족)")
+        if s["missing_role"]:
+            parts.append(f"필수 자격 {s['missing_role']} 보유자 배정 불가")
+        conflicts.append({
+            "constraint": "DEMAND_SHORTAGE",
+            "emp_id": "",
+            "fixed_assignments": [],
+            "actual_value": s["assigned_count"],
+            "limit_value": s["required_count"],
+            "message": f"{s['date']} {s['shift_code']} 근무: {', '.join(parts)}.",
+            "shift_code": s["shift_code"],
+            "date": s["date"],
+        })
+    return conflicts
+
+
+def shortage_infeasible(request, base_response, time_limit_seconds):
+    """하드 제약(법령·정책)을 지키면 수요를 다 채울 수 없음 -> INFEASIBLE + 원인 + 최선 해결책."""
+    response = build_response(request, None, "INFEASIBLE", None, 0, demand_conflicts(base_response["shortages"]),
+                              best_plan(request, time_limit_seconds, base_response))
+    response["shortages"] = base_response["shortages"]
+    return response
 
 
 def build_response(request, idx, status, solver, elapsed_ms, conflicts=None, suggestion=None):
@@ -272,6 +424,7 @@ def build_response(request, idx, status, solver, elapsed_ms, conflicts=None, sug
         "employee_summary": [],
         "conflicts": conflicts or [],
         "suggestion": suggestion,
+        "warnings": [],
         "solve_time_ms": elapsed_ms,
     }
     if solver is None:
@@ -336,18 +489,36 @@ def build_response(request, idx, status, solver, elapsed_ms, conflicts=None, sug
 
 # ---------------------------------------------------------------- 진입점
 
-def solve_generate(request):
-    started = time.perf_counter()
-    validate_request(request)
+def solve_core(request, time_limit):
+    """한 번 계산. 부족이 있어도 최선 근무표(OPTIMAL/FEASIBLE + shortages)를 그대로 돌려준다 (내부용)."""
     model = cp_model.CpModel()
     idx = build_index(model, request)
     add_hard_constraints(model, idx)
     stages = build_generate_objectives(model, idx)
-    time_limit = request.get("time_limit_seconds") or DEFAULT_TIME_LIMIT_SECONDS
     status, solver = solve_lexicographic(model, idx, stages, time_limit)
     conflicts, suggestion = [], None
     if status == "INFEASIBLE":
-        conflicts = diagnose_infeasibility(request, idx, time_limit)
+        conflicts = check_fixed_conflicts(idx)
         suggestion = suggest_releases(request, time_limit)
-    elapsed_ms = int((time.perf_counter() - started) * 1000)
-    return build_response(request, idx, status, solver, elapsed_ms, conflicts, suggestion)
+    return build_response(request, idx, status, solver, 0, conflicts, suggestion)
+
+
+def solve_generate(request):
+    """하드 제약(법령·정책)을 어기지 않고는 근무표를 완성할 수 없으면 INFEASIBLE + 원인(conflicts) + 최선 해결책(suggestion).
+    1) 근무 유형이 법정 휴게 기준 위반 -> MIN_BREAK, 해결책: 휴게 보정 근무 유형과 그 근무표
+    2) 확정 배정끼리 충돌 -> ONE_SHIFT_PER_DAY 등, 해결책: 최소 해제안
+    3) 수요를 다 채울 수 없음 -> DEMAND_SHORTAGE, 해결책: 최소 추가 근무 요청안"""
+    started = time.perf_counter()
+    validate_request(request)
+    time_limit = request.get("time_limit_seconds") or DEFAULT_TIME_LIMIT_SECONDS
+    tiers = (request.get("rules") or {}).get("break_tiers")
+    break_conflicts = check_shift_breaks(request["shifts"], tiers)
+    if break_conflicts:
+        suggestion = suggest_shift_adjustments(request, tiers, time_limit)
+        response = build_response(request, None, "INFEASIBLE", None, 0, break_conflicts, suggestion)
+    else:
+        response = solve_core(request, time_limit)
+        if response["objective"] is not None and response["objective"]["D"] > 0:
+            response = shortage_infeasible(request, response, time_limit)
+    response["solve_time_ms"] = int((time.perf_counter() - started) * 1000)
+    return response

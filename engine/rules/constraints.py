@@ -19,10 +19,17 @@ def add_fixed_assignments(model, idx):
         model.Add(idx["x"][key] == 1)
 
 
+def weekly_limit(idx, e):
+    """직원별 상한과 법정 주 상한(rules.max_weekly_minutes, 승인 규칙일 때만 존재) 중 작은 값."""
+    limit = idx["employees"][e]["max_weekly_minutes"]
+    law_limit = idx["rules"].get("max_weekly_minutes")
+    return min(limit, law_limit) if law_limit else limit
+
+
 # 3) 주간(월~일) 최대 근로시간. 휴게 제외 실근로 분 기준
 def add_weekly_minutes(model, idx):
     for (e, week), keys in idx["keys_by_emp_week"].items():
-        limit = idx["employees"][e]["max_weekly_minutes"]
+        limit = weekly_limit(idx, e)
         terms = [idx["worked"][k[2]] * idx["x"][k] for k in keys]
         model.Add(sum(terms) <= limit)
 
@@ -57,11 +64,22 @@ def add_max_consecutive_days(model, idx):
                 model.Add(sum(window) <= limit)
 
 
+# 6) 1일 최대 실근로. 한도를 넘는 근무 유형은 배정 불가 (규칙이 없으면 미적용)
+def add_max_daily_minutes(model, idx):
+    limit = idx["rules"].get("max_daily_minutes")
+    if not limit:
+        return
+    for key, var in idx["x"].items():
+        if idx["worked"][key[2]] > limit:
+            model.Add(var == 0)
+
+
 def add_hard_constraints(model, idx, include_fixed=True):
-    """include_fixed=False 는 원인 분석(assumption) 용: 확정 배정을 제약 대신 가정으로 넣기 위해 뺀다."""
+    """include_fixed=False 는 해제 제안(suggest_releases) 용: 확정 배정을 하드 제약 대신 해제 비용으로 다루기 위해 뺀다."""
     add_one_shift_per_day(model, idx)
     if include_fixed:
         add_fixed_assignments(model, idx)
     add_weekly_minutes(model, idx)
     add_min_rest(model, idx)
     add_max_consecutive_days(model, idx)
+    add_max_daily_minutes(model, idx)
