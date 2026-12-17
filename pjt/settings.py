@@ -10,10 +10,16 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
+import os
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+# 최상단 .env (Git 제외). 비밀값은 여기서만 읽는다
+load_dotenv(BASE_DIR / ".env")
 
 
 # Quick-start development settings - unsuitable for production
@@ -32,6 +38,7 @@ ALLOWED_HOSTS = []
 
 INSTALLED_APPS = [
     'schedules',
+    'laws',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -122,3 +129,8 @@ STATIC_URL = 'static/'
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+# 국가법령정보 공동활용 API (laws 앱, 조회 전용). OC 는 로그·응답에 노출하지 않는다
+LAW_API_OC = os.getenv("LAW_API_OC", "")
+LAW_API_BASE_URL = os.getenv("LAW_API_BASE_URL") or "https://www.law.go.kr/DRF"
+LAW_API_TIMEOUT_SECONDS = float(os.getenv("LAW_API_TIMEOUT_SECONDS") or 10)
