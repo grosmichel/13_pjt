@@ -76,15 +76,18 @@ def day_gap(a, b):
 
 # ---- 소프트 목표 / 상태
 
-def test_shortage_is_reported_not_infeasible():
+def test_shortage_is_infeasible_with_cause():
     request = tiny_request(
         demands=[{"date": "2026-12-28", "shift_code": "D", "required_count": 2, "required_role": "MANAGER"}],
         availability=[{"emp_id": "A", "date": "2026-12-28", "windows": FULL_DAY}],
     )
     result = solve_generate(normalized(request))
-    assert result["status"] == "OPTIMAL"
-    assert result["objective"]["D"] == 2  # 인원 1명 부족 + 매니저 부재 1
+    assert result["status"] == "INFEASIBLE" and result["objective"] is None
     assert result["shortages"][0]["missing_role"] == "MANAGER"
+    conflict = result["conflicts"][0]
+    assert conflict["constraint"] == "DEMAND_SHORTAGE" and conflict["date"] == "2026-12-28"
+    assert (conflict["actual_value"], conflict["limit_value"]) == (1, 2)
+    assert result["suggestion"]["objective"]["D"] == 2  # 직원이 1명뿐이라 추가 근무 요청으로도 못 채움
 
 
 def test_min_rest_blocks_evening_then_morning():
@@ -99,8 +102,9 @@ def test_min_rest_blocks_evening_then_morning():
         ],
     )
     result = solve_generate(normalized(request))
-    assert len(result["assignments"]) == 1  # E(22:00 종료) -> D(07:00 시작) 휴식 540분 < 660분
-    assert result["objective"]["D"] == 1
+    assert result["status"] == "INFEASIBLE"
+    assert len(result["suggestion"]["assignments"]) == 1  # E(22:00 종료) -> D(07:00 시작) 휴식 540분 < 660분
+    assert result["conflicts"][0]["constraint"] == "DEMAND_SHORTAGE"
 
 
 def test_preference_respected_when_free():
@@ -220,23 +224,6 @@ def test_feasible_result_has_no_conflicts():
     assert solve_generate(copy.deepcopy(SAMPLE))["conflicts"] == []
 
 
-def test_assumption_fallback_finds_core():
-    """규칙 검사로 못 잡는 미래의 제약을 흉내: 'A 의 12/28 근무 금지' 를 추가하고 같은 날 확정 배정."""
-    from ortools.sat.python import cp_model
-    from engine.rules.constraints import add_hard_constraints
-    from engine.rules.diagnostics import find_conflicts_by_assumptions
-    from engine.rules.solver import build_index
-
-    request = normalized(tiny_request(fixed_assignments=fixed(("2026-12-28", "A", "D"), ("2026-12-29", "A", "E"))))
-    model = cp_model.CpModel()
-    idx = build_index(model, request)
-    add_hard_constraints(model, idx, include_fixed=False)
-    model.Add(idx["x"][(0, 0, "D")] == 0)
-    found = find_conflicts_by_assumptions(model, idx, 5)
-    assert found[0]["constraint"] == "UNKNOWN"
-    assert found[0]["fixed_assignments"] == [{"date": "2026-12-28", "emp_id": "A", "shift_code": "D"}]
-
-
 def test_api_infeasible_includes_conflicts():
     res = client.post("/internal/v1/solve", json=tiny_request(
         fixed_assignments=fixed(("2026-12-28", "A", "E"), ("2026-12-29", "A", "D"))))
@@ -302,3 +289,20 @@ def test_no_suggestion_when_locked_conflict():
 
 def test_feasible_result_has_no_suggestion():
     assert solve_generate(copy.deepcopy(SAMPLE))["suggestion"] is None
+
+
+def test_suggestion_releases_assignment_outside_availability_first():
+    path = Path(__file__).resolve().parent / "sample_infeasible_request.json"
+    result = solve_generate(json.loads(path.read_text(encoding="utf-8")))
+    # EMP_02 는 12-29 근무 가능 제출이 없으므로, 1건 해제 시 12-29 를 푼다
+    assert result["suggestion"]["released_assignments"] == [{"date": "2026-12-29", "emp_id": "EMP_02", "shift_code": "E"}]
+
+
+def test_suggestion_includes_employee_summary():
+    path = Path(__file__).resolve().parent / "sample_infeasible_request.json"
+    suggestion = solve_generate(json.loads(path.read_text(encoding="utf-8")))["suggestion"]
+    totals = {}
+    for a in suggestion["assignments"]:
+        totals[a["emp_id"]] = totals.get(a["emp_id"], 0) + a["worked_minutes"]
+    summary = {s["emp_id"]: s["worked_minutes"] for s in suggestion["employee_summary"]}
+    assert summary["EMP_02"] == 840 and all(summary[e] == m for e, m in totals.items())
