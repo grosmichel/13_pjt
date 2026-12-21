@@ -1,0 +1,421 @@
+{
+  "$defs": {
+    "Availability": {
+      "description": "직원이 제출한 (날짜별) 근무 가능 시간.\n근무 시간대가 windows 중 하나에 완전히 들어가야 그 근무에 배정될 수 있다.\n항목이 없는 (직원, 날짜)는 근무 불가로 본다.\npreferred_shift_codes 가 있으면 그 외 근무 배정은 선호 위반(objective.P)으로 집계된다.",
+      "properties": {
+        "emp_id": {
+          "title": "Emp Id",
+          "type": "string"
+        },
+        "date": {
+          "format": "date",
+          "title": "Date",
+          "type": "string"
+        },
+        "windows": {
+          "description": "근무 가능 시간대. 근무가 이 안에 완전히 들어가야 배정 가능",
+          "items": {
+            "$ref": "#/$defs/TimeWindow"
+          },
+          "title": "Windows",
+          "type": "array"
+        },
+        "preferred_shift_codes": {
+          "default": [],
+          "description": "비어 있으면 선호 없음",
+          "items": {
+            "type": "string"
+          },
+          "title": "Preferred Shift Codes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "emp_id",
+        "date",
+        "windows"
+      ],
+      "title": "Availability",
+      "type": "object"
+    },
+    "BreakTier": {
+      "description": "휴게 기준 한 단계: 실근로가 work_minutes 이상이면 휴게가 break_minutes 이상이어야 한다.",
+      "properties": {
+        "work_minutes": {
+          "exclusiveMinimum": 0,
+          "title": "Work Minutes",
+          "type": "integer"
+        },
+        "break_minutes": {
+          "exclusiveMinimum": 0,
+          "title": "Break Minutes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "work_minutes",
+        "break_minutes"
+      ],
+      "title": "BreakTier",
+      "type": "object"
+    },
+    "Demand": {
+      "description": "(날짜, 근무)별 필요 인원. 소프트 목표로 다룬다.\n인원이 모자라도 INFEASIBLE 이 아니며, 부족분은 objective.D 와 shortages 로 보고된다.\nrequired_role 이 비어 있지 않으면 그 자격 보유자가 최소 1명 필요하다.",
+      "properties": {
+        "date": {
+          "format": "date",
+          "title": "Date",
+          "type": "string"
+        },
+        "shift_code": {
+          "title": "Shift Code",
+          "type": "string"
+        },
+        "required_count": {
+          "minimum": 0,
+          "title": "Required Count",
+          "type": "integer"
+        },
+        "required_role": {
+          "default": "",
+          "title": "Required Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "shift_code",
+        "required_count"
+      ],
+      "title": "Demand",
+      "type": "object"
+    },
+    "EmployeeDef": {
+      "description": "직원 정보. role 은 Demand.required_role 과 대조되는 자격 코드 (예: MANAGER, STAFF).\nmax_weekly_minutes 는 월~일 주간 실근로시간 상한(분, 휴게 제외).",
+      "properties": {
+        "emp_id": {
+          "title": "Emp Id",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "role": {
+          "default": "STAFF",
+          "title": "Role",
+          "type": "string"
+        },
+        "max_weekly_minutes": {
+          "default": 3120,
+          "minimum": 0,
+          "title": "Max Weekly Minutes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "emp_id"
+      ],
+      "title": "EmployeeDef",
+      "type": "object"
+    },
+    "FixedAssignment": {
+      "description": "이미 확정된 배정. 엔진은 이 배정을 반드시 유지한 채 나머지를 채운다 (가용 시간과 무관하게 고정).\n확정 배정끼리 하드 제약을 위반하면 status=INFEASIBLE 이 되고 conflicts·suggestion 으로 원인과 해제안을 돌려준다.\nis_locked=true 인 배정은 해제안에서도 건드리지 않는다.",
+      "properties": {
+        "date": {
+          "format": "date",
+          "title": "Date",
+          "type": "string"
+        },
+        "emp_id": {
+          "title": "Emp Id",
+          "type": "string"
+        },
+        "shift_code": {
+          "title": "Shift Code",
+          "type": "string"
+        },
+        "is_locked": {
+          "default": false,
+          "description": "true 면 해결책 제안에서도 해제하지 않음 (완료된 과거 실적 등)",
+          "title": "Is Locked",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "date",
+        "emp_id",
+        "shift_code"
+      ],
+      "title": "FixedAssignment",
+      "type": "object"
+    },
+    "Horizon": {
+      "description": "근무표 생성 기간 (시작일·종료일 포함, YYYY-MM-DD, Asia/Seoul).\n이 기간 밖의 날짜는 엔진이 알지 못하며, demands·availability·fixed_assignments 의 날짜는 모두 이 안에 있어야 한다.",
+      "properties": {
+        "start_date": {
+          "format": "date",
+          "title": "Start Date",
+          "type": "string"
+        },
+        "end_date": {
+          "format": "date",
+          "title": "End Date",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start_date",
+        "end_date"
+      ],
+      "title": "Horizon",
+      "type": "object"
+    },
+    "LawVersion": {
+      "description": "계산에 적용한 법령 버전.\nconfirmed=false(미확정 법령)이면 응답의 demo_only 가 true 가 된다.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "confirmed": {
+          "default": false,
+          "title": "Confirmed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "LawVersion",
+      "type": "object"
+    },
+    "Rules": {
+      "description": "사내·법정 하드 제약 파라미터. 값이 null 이면 엔진 기본값을 쓴다.\n하드 제약은 어떤 경우에도 완화하지 않는다. approved=false(미승인 규칙)이면 demo_only=true.",
+      "properties": {
+        "min_rest_minutes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "근무 간 최소 휴식(분). 기본 660",
+          "title": "Min Rest Minutes"
+        },
+        "max_consecutive_days": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "최대 연속 근무일. 기본 6",
+          "title": "Max Consecutive Days"
+        },
+        "max_daily_minutes": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "1일 최대 실근로(분). null 이면 미적용. 법령 근거 값은 관리자가 승인한 값을 Django 가 넣어 준다",
+          "title": "Max Daily Minutes"
+        },
+        "max_weekly_minutes": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "법정 주 최대 실근로(분). 직원별 max_weekly_minutes 와 둘 중 작은 값 적용. null 이면 미적용",
+          "title": "Max Weekly Minutes"
+        },
+        "break_tiers": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/BreakTier"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "근무 유형의 법정 최소 휴게 기준. 위반하는 근무 유형이 있으면 요청을 422 로 거절. null 이면 미적용",
+          "title": "Break Tiers"
+        },
+        "approved": {
+          "default": false,
+          "description": "규칙 세트가 승인되었는지. false 면 demo_only=true",
+          "title": "Approved",
+          "type": "boolean"
+        }
+      },
+      "title": "Rules",
+      "type": "object"
+    },
+    "ShiftDef": {
+      "description": "근무 유형 정의. 시각은 당일 00:00 기준 분 (예: 07:00 -> 420).\n실근로시간 = end_minute - start_minute - break_minutes.\n자정을 넘는 야간 근무(end_minute > 1440)는 현재 범위 밖이라 받지 않는다.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "start_minute": {
+          "maximum": 1440,
+          "minimum": 0,
+          "title": "Start Minute",
+          "type": "integer"
+        },
+        "end_minute": {
+          "exclusiveMinimum": 0,
+          "maximum": 1440,
+          "title": "End Minute",
+          "type": "integer"
+        },
+        "break_minutes": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Break Minutes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code",
+        "start_minute",
+        "end_minute"
+      ],
+      "title": "ShiftDef",
+      "type": "object"
+    },
+    "TimeWindow": {
+      "description": "근무 가능 시간대 (당일 00:00 기준 분). start_minute 이상, end_minute 이하.",
+      "properties": {
+        "start_minute": {
+          "maximum": 1440,
+          "minimum": 0,
+          "title": "Start Minute",
+          "type": "integer"
+        },
+        "end_minute": {
+          "exclusiveMinimum": 0,
+          "maximum": 1440,
+          "title": "End Minute",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start_minute",
+        "end_minute"
+      ],
+      "title": "TimeWindow",
+      "type": "object"
+    }
+  },
+  "description": "POST /internal/v1/solve 요청 본문. 엔진은 이 스냅샷만으로 계산하며 DB 에 접근하지 않는다.\nmode: 현재 GENERATE 만 구현 (LEAVE_CHECK, REPAIR 는 501).\ntime_limit_seconds: 계산 1회의 시간 한도 (기본 60초). 최적이 증명되면 그 전에 끝난다.\n  INFEASIBLE 시 해제안·휴게 보정안, 부족 시 추가 근무 요청안 계산으로 응답은 최대 약 2배까지 걸릴 수 있다.\n입력 참조 오류(없는 직원·근무 코드, 기간 밖 날짜 등)는 422 로 거절된다.",
+  "properties": {
+    "mode": {
+      "enum": [
+        "GENERATE",
+        "LEAVE_CHECK",
+        "REPAIR"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "law_version": {
+      "$ref": "#/$defs/LawVersion"
+    },
+    "horizon": {
+      "$ref": "#/$defs/Horizon"
+    },
+    "rules": {
+      "$ref": "#/$defs/Rules",
+      "default": {
+        "min_rest_minutes": null,
+        "max_consecutive_days": null,
+        "max_daily_minutes": null,
+        "max_weekly_minutes": null,
+        "break_tiers": null,
+        "approved": false
+      }
+    },
+    "shifts": {
+      "items": {
+        "$ref": "#/$defs/ShiftDef"
+      },
+      "title": "Shifts",
+      "type": "array"
+    },
+    "employees": {
+      "items": {
+        "$ref": "#/$defs/EmployeeDef"
+      },
+      "title": "Employees",
+      "type": "array"
+    },
+    "demands": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Demand"
+      },
+      "title": "Demands",
+      "type": "array"
+    },
+    "availability": {
+      "default": [],
+      "description": "항목이 없는 (직원, 날짜)는 근무 불가",
+      "items": {
+        "$ref": "#/$defs/Availability"
+      },
+      "title": "Availability",
+      "type": "array"
+    },
+    "fixed_assignments": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/FixedAssignment"
+      },
+      "title": "Fixed Assignments",
+      "type": "array"
+    },
+    "time_limit_seconds": {
+      "default": 60,
+      "maximum": 120,
+      "minimum": 0.5,
+      "title": "Time Limit Seconds",
+      "type": "number"
+    }
+  },
+  "required": [
+    "mode",
+    "law_version",
+    "horizon",
+    "shifts",
+    "employees"
+  ],
+  "title": "SolveRequest",
+  "type": "object"
+}

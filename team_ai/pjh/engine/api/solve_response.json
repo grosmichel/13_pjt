@@ -1,0 +1,459 @@
+{
+  "$defs": {
+    "AssignmentOut": {
+      "description": "배정 결과 한 건. worked_minutes 는 휴게 제외 실근로 분, is_fixed 는 입력 확정 배정이었는지 여부.",
+      "properties": {
+        "date": {
+          "format": "date",
+          "title": "Date",
+          "type": "string"
+        },
+        "emp_id": {
+          "title": "Emp Id",
+          "type": "string"
+        },
+        "shift_code": {
+          "title": "Shift Code",
+          "type": "string"
+        },
+        "worked_minutes": {
+          "title": "Worked Minutes",
+          "type": "integer"
+        },
+        "is_fixed": {
+          "title": "Is Fixed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "date",
+        "emp_id",
+        "shift_code",
+        "worked_minutes",
+        "is_fixed"
+      ],
+      "title": "AssignmentOut",
+      "type": "object"
+    },
+    "ConflictOut": {
+      "description": "INFEASIBLE 원인 한 건: 어떤 확정 배정들이 어떤 하드 제약을 위반하는지.\nconstraint 종류:\n  ONE_SHIFT_PER_DAY     하루 2건 이상 확정 (actual=건수, limit=1)\n  MAX_DAILY_MINUTES     확정 근무의 실근로가 1일 최대를 초과 (분)\n  WEEKLY_MINUTES        주간 실근로시간 초과 (분)\n  MIN_REST              연속된 두 날 근무 사이 휴식 부족 (분)\n  MAX_CONSECUTIVE_DAYS  연속 근무일 초과 (일)\n  MIN_BREAK             근무 유형의 휴게가 법정 최소 미만 (분, shift_code 에 근무 코드, 확정 배정 없음)\n  DEMAND_SHORTAGE       하드 제약을 지키면 (date, shift_code) 수요를 못 채움 (actual=배정 가능 인원, limit=필요 인원).\n                        해결은 suggestion.extra_assignments(추가 근무 요청안) 참고",
+      "properties": {
+        "constraint": {
+          "enum": [
+            "ONE_SHIFT_PER_DAY",
+            "MAX_DAILY_MINUTES",
+            "WEEKLY_MINUTES",
+            "MIN_REST",
+            "MAX_CONSECUTIVE_DAYS",
+            "MIN_BREAK",
+            "DEMAND_SHORTAGE"
+          ],
+          "title": "Constraint",
+          "type": "string"
+        },
+        "emp_id": {
+          "description": "MIN_BREAK / DEMAND_SHORTAGE 이면 빈 문자열",
+          "title": "Emp Id",
+          "type": "string"
+        },
+        "fixed_assignments": {
+          "description": "충돌에 관여한 확정 배정",
+          "items": {
+            "$ref": "#/$defs/FixedRef"
+          },
+          "title": "Fixed Assignments",
+          "type": "array"
+        },
+        "actual_value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "위반 값 (건수/분/일/인원)",
+          "title": "Actual Value"
+        },
+        "limit_value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "허용 한도",
+          "title": "Limit Value"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "shift_code": {
+          "default": "",
+          "description": "MIN_BREAK / DEMAND_SHORTAGE 일 때 근무 유형 코드",
+          "title": "Shift Code",
+          "type": "string"
+        },
+        "date": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "DEMAND_SHORTAGE 일 때 날짜",
+          "title": "Date"
+        }
+      },
+      "required": [
+        "constraint",
+        "emp_id",
+        "fixed_assignments",
+        "actual_value",
+        "limit_value",
+        "message"
+      ],
+      "title": "ConflictOut",
+      "type": "object"
+    },
+    "EmployeeSummary": {
+      "description": "직원별 집계: 기간 내 총 실근로 분과 근무일 수.",
+      "properties": {
+        "emp_id": {
+          "title": "Emp Id",
+          "type": "string"
+        },
+        "worked_minutes": {
+          "title": "Worked Minutes",
+          "type": "integer"
+        },
+        "assigned_days": {
+          "title": "Assigned Days",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "emp_id",
+        "worked_minutes",
+        "assigned_days"
+      ],
+      "title": "EmployeeSummary",
+      "type": "object"
+    },
+    "FixedRef": {
+      "description": "확정 배정을 가리키는 참조 (날짜, 직원, 근무). 응답에서 충돌·해제 대상을 표시할 때 쓴다.",
+      "properties": {
+        "date": {
+          "format": "date",
+          "title": "Date",
+          "type": "string"
+        },
+        "emp_id": {
+          "title": "Emp Id",
+          "type": "string"
+        },
+        "shift_code": {
+          "title": "Shift Code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "emp_id",
+        "shift_code"
+      ],
+      "title": "FixedRef",
+      "type": "object"
+    },
+    "ObjectiveValues": {
+      "description": "목표값 (작을수록 좋음). GENERATE 는 D -> P -> F -> O 순으로 사전식 최소화한다.\nD: 목표 부족 = 부족 인원 수 + 필수 자격자 부재 슬롯 수\nP: 선호 위반 = 선호하지 않은 근무로 배정된 건수\nF: 공평성 = 직원 간 총 실근로 분의 (최댓값 - 최솟값)\nO: 목표 초과 = 필요 인원을 넘긴 배정 수 (수요가 없는 슬롯의 배정 포함)",
+      "properties": {
+        "D": {
+          "title": "D",
+          "type": "integer"
+        },
+        "P": {
+          "title": "P",
+          "type": "integer"
+        },
+        "F": {
+          "title": "F",
+          "type": "integer"
+        },
+        "O": {
+          "title": "O",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "D",
+        "P",
+        "F",
+        "O"
+      ],
+      "title": "ObjectiveValues",
+      "type": "object"
+    },
+    "ShiftDef": {
+      "description": "근무 유형 정의. 시각은 당일 00:00 기준 분 (예: 07:00 -> 420).\n실근로시간 = end_minute - start_minute - break_minutes.\n자정을 넘는 야간 근무(end_minute > 1440)는 현재 범위 밖이라 받지 않는다.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "start_minute": {
+          "maximum": 1440,
+          "minimum": 0,
+          "title": "Start Minute",
+          "type": "integer"
+        },
+        "end_minute": {
+          "exclusiveMinimum": 0,
+          "maximum": 1440,
+          "title": "End Minute",
+          "type": "integer"
+        },
+        "break_minutes": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Break Minutes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code",
+        "start_minute",
+        "end_minute"
+      ],
+      "title": "ShiftDef",
+      "type": "object"
+    },
+    "ShortageOut": {
+      "description": "수요를 채우지 못한 (날짜, 근무). missing_count 는 부족 인원,\nmissing_role 은 배정되지 못한 필수 자격 (충족되었으면 빈 문자열).",
+      "properties": {
+        "date": {
+          "format": "date",
+          "title": "Date",
+          "type": "string"
+        },
+        "shift_code": {
+          "title": "Shift Code",
+          "type": "string"
+        },
+        "required_count": {
+          "title": "Required Count",
+          "type": "integer"
+        },
+        "assigned_count": {
+          "title": "Assigned Count",
+          "type": "integer"
+        },
+        "missing_count": {
+          "title": "Missing Count",
+          "type": "integer"
+        },
+        "missing_role": {
+          "title": "Missing Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "shift_code",
+        "required_count",
+        "assigned_count",
+        "missing_count",
+        "missing_role"
+      ],
+      "title": "ShortageOut",
+      "type": "object"
+    },
+    "SuggestionOut": {
+      "description": "INFEASIBLE 일 때의 최선 해결책 (자동 적용되지 않음, 관리자 승인용). 원인에 따라:\n  - 확정 배정 충돌: R(해제할 확정 배정 수) -> D -> A(근무 가능 시간대 밖 확정 배정 유지 수) -> P -> F -> O 로\n    최소 해제안 (released_assignments). 해제 건수가 같으면 가능 시간대 밖 배정을 먼저 푼다. is_locked 는 해제 안 함\n  - 근무 유형 휴게 부족(MIN_BREAK): 시각은 그대로 두고 휴게만 법정 최소로 늘린 근무 유형 (shift_adjustments)\n  - 수요 부족(DEMAND_SHORTAGE): 근무 가능 제출이 없는 날(휴무일)에 추가 근무를 요청하는 최소안 (extra_assignments).\n    D(부족) -> R(요청 수) -> P -> F -> O 로 최적화. 그래도 남는 shortages 는 인원 자체 부족(채용 필요)\n어느 경우든 법정·정책 하드 제약은 완화하지 않는다. assignments 는 해결책을 반영한 근무표.",
+      "properties": {
+        "status": {
+          "enum": [
+            "OPTIMAL",
+            "FEASIBLE"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "released_assignments": {
+          "default": [],
+          "description": "해제를 제안하는 확정 배정 (최소 건수)",
+          "items": {
+            "$ref": "#/$defs/FixedRef"
+          },
+          "title": "Released Assignments",
+          "type": "array"
+        },
+        "shift_adjustments": {
+          "default": [],
+          "description": "휴게를 고친 근무 유형 (바뀐 것만)",
+          "items": {
+            "$ref": "#/$defs/ShiftDef"
+          },
+          "title": "Shift Adjustments",
+          "type": "array"
+        },
+        "extra_assignments": {
+          "default": [],
+          "description": "추가 근무를 요청할 (날짜, 직원, 근무)",
+          "items": {
+            "$ref": "#/$defs/FixedRef"
+          },
+          "title": "Extra Assignments",
+          "type": "array"
+        },
+        "objective": {
+          "$ref": "#/$defs/ObjectiveValues",
+          "description": "해제 후 근무표의 목표값"
+        },
+        "assignments": {
+          "description": "해제 후 근무표",
+          "items": {
+            "$ref": "#/$defs/AssignmentOut"
+          },
+          "title": "Assignments",
+          "type": "array"
+        },
+        "shortages": {
+          "items": {
+            "$ref": "#/$defs/ShortageOut"
+          },
+          "title": "Shortages",
+          "type": "array"
+        },
+        "employee_summary": {
+          "default": [],
+          "description": "해결책 근무표 기준 직원별 집계",
+          "items": {
+            "$ref": "#/$defs/EmployeeSummary"
+          },
+          "title": "Employee Summary",
+          "type": "array"
+        }
+      },
+      "required": [
+        "status",
+        "objective",
+        "assignments",
+        "shortages"
+      ],
+      "title": "SuggestionOut",
+      "type": "object"
+    }
+  },
+  "description": "POST /internal/v1/solve 응답 본문.\nstatus:\n  OPTIMAL     모든 목표 단계에서 최적이 증명됨\n  FEASIBLE    해는 찾았지만 시간 한도로 최적성 미증명\n  INFEASIBLE  하드 제약(법령·정책)을 지키며 근무표를 완성할 수 없음 (확정 배정 충돌, 근무 유형 휴게 위반, 수요 부족)\n              -> objective=null, assignments=[], 원인은 conflicts(+ shortages), 최선 해결책은 suggestion\n  UNKNOWN     시간 한도 안에 해도 불가능 증명도 못 함\ndemo_only: 법령 미확정 또는 규칙 미승인 입력으로 계산한 결과면 true (운영 적용 금지).",
+  "properties": {
+    "mode": {
+      "enum": [
+        "GENERATE",
+        "LEAVE_CHECK",
+        "REPAIR"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "OPTIMAL",
+        "FEASIBLE",
+        "INFEASIBLE",
+        "UNKNOWN"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "demo_only": {
+      "title": "Demo Only",
+      "type": "boolean"
+    },
+    "objective": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ObjectiveValues"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "assignments": {
+      "items": {
+        "$ref": "#/$defs/AssignmentOut"
+      },
+      "title": "Assignments",
+      "type": "array"
+    },
+    "shortages": {
+      "items": {
+        "$ref": "#/$defs/ShortageOut"
+      },
+      "title": "Shortages",
+      "type": "array"
+    },
+    "employee_summary": {
+      "items": {
+        "$ref": "#/$defs/EmployeeSummary"
+      },
+      "title": "Employee Summary",
+      "type": "array"
+    },
+    "conflicts": {
+      "default": [],
+      "description": "status=INFEASIBLE 일 때 원인. 그 외에는 빈 배열",
+      "items": {
+        "$ref": "#/$defs/ConflictOut"
+      },
+      "title": "Conflicts",
+      "type": "array"
+    },
+    "suggestion": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SuggestionOut"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "INFEASIBLE 일 때 확정 배정 해제 제안 (자동 적용 아님). 잠금 배정끼리 충돌하면 null"
+    },
+    "warnings": {
+      "default": [],
+      "description": "참고용 안내 메시지. 현재는 항상 빈 리스트",
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    },
+    "solve_time_ms": {
+      "title": "Solve Time Ms",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "mode",
+    "status",
+    "demo_only",
+    "objective",
+    "assignments",
+    "shortages",
+    "employee_summary",
+    "solve_time_ms"
+  ],
+  "title": "SolveResponse",
+  "type": "object"
+}
