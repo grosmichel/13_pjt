@@ -1,0 +1,55 @@
+import { createRouter, createWebHistory } from 'vue-router'
+import { useStore } from './store'
+import Access from './views/Access.vue'
+import Workplaces from './views/Workplaces.vue'
+import Dashboard from './views/Dashboard.vue'
+import Records from './views/Records.vue'
+import Schedules from './views/Schedules.vue'
+import Leaves from './views/Leaves.vue'
+import Adjustments from './views/Adjustments.vue'
+import Community from './views/Community.vue'
+import Datasets from './views/Datasets.vue'
+
+const pages = [
+  ['/login', '로그인', Access, 'public'],
+  ['/signup', '회원가입', Access, 'public'],
+  ['/workplaces', '사업장 선택', Workplaces, 'global'],
+  ['/dashboard', '대시보드', Dashboard],
+  ['/schedules', '근무표', Schedules, 'manager'],
+  ['/schedules/create', '근무표 생성', Schedules, 'manager'],
+  ['/schedules/:id', '근무표 상세', Schedules, 'manager'],
+  ['/my-schedule', '내 근무표', Schedules, 'employee'],
+  ['/employees', '직원 관리', Records, 'manager'],
+  ['/settings/shifts', '교대 유형', Records, 'manager'],
+  ['/settings/demands', '인력 수요', Records, 'manager'],
+  ['/my-preferences', '근무 요청', Records],
+  ['/leaves', '휴가 관리', Leaves, 'manager'],
+  ['/my-leaves', '내 휴가', Leaves, 'employee'],
+  ['/adjustments', 'AI 조건 조율', Adjustments, 'manager'],
+  ['/adjustments/:id', '대안 비교', Adjustments, 'manager'],
+  ['/my-consents', '변경 동의', Adjustments, 'employee'],
+  ['/policies', '법령 및 규정', Records],
+  ['/datasets', '근무 사례 추천', Datasets, 'global'],
+  ['/datasets/scenarios/:id', '사례 상세', Datasets, 'global'],
+  ['/community', '커뮤니티', Community, 'global'],
+  ['/community/create', '게시글 작성', Community, 'global'],
+  ['/community/:id', '게시글 상세', Community, 'global'],
+]
+export const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    ...pages.map(([path, title, component, role]) => ({ path, component, meta: { title, role } })),
+    { path: '/:any(.*)*', redirect: '/dashboard' },
+  ],
+  scrollBehavior: () => ({ top: 0 }),
+})
+router.beforeEach((to) => {
+  const s = useStore(),
+    role = to.meta.role
+  document.title = to.meta.title + ' · Shift Planner'
+  if (role === 'public') return s.user ? '/workplaces' : true
+  if (!s.user) return '/login'
+  if (role === 'global') return true
+  if (!s.workplace) return '/workplaces'
+  if (role && s.workplace.role !== role) return '/dashboard'
+})

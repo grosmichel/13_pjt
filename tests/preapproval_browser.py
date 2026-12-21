@@ -1,0 +1,196 @@
+"""격리된 실험 DB에서 사전 신청과 공동 확정까지 검사한다. 고정 응답은 AI 성능 증거가 아니다."""
+
+import sqlite3
+from contextlib import closing
+
+from bridge import Bridge, ResponseDouble, exercise
+from browser import url
+
+
+class LeaveResponses(ResponseDouble):
+    def reply(self, request):
+        # 두 직원과 하루짜리 D 교대만 있는 고정 사례의 응답을 재생한다.
+        op = request["operation"]
+        assert [e["id"] for e in request["employees"]] == [1, 2]
+        assert all("name" not in e for e in request["employees"])
+        assert request["start_date"] == request["end_date"] == "2027-01-04"
+        base = {"employee_id": 1, "work_date": "2027-01-04", "shift_id": 1}
+        changed = dict(base, employee_id=2)
+        echo = {
+            key: request[key]
+            for key in (
+                "schema_version",
+                "input_hash",
+                "request_id",
+                "workplace_id",
+                "revision",
+            )
+        }
+        response = dict(
+            echo,
+            status="FEASIBLE",
+            mock=False,
+            solver_run=True,
+            validation={"pass": True},
+            assignments=[base],
+            relax_preference_ids=[],
+        )
+        if request["mode"] == "LEAVE_CHECK":
+            assert request["event"]["parameters"]["pending_ids"] == [1]
+            assert [row["employee_id"] for row in request["approved_leave"]] == [1]
+            response["assignments"] = [changed]
+            if op == "calculate":
+                response.update(assignments=[], proposals=[{"assignments": [changed]}])
+        else:
+            assert op == "generate" and not request["approved_leave"]
+        self.server.history.append(op)
+        return response
+
+
+class LeaveBridge(Bridge):
+    def __init__(self):
+        super().__init__(LeaveResponses)
+        self.history = []
+
+    def prepare(self, manage, password):
+        # 테스트 계정은 새 임시 DB에만 생성한다.
+        script = f"""
+from planner.test_solver import sample_office
+from planner.models import LeaveGrant
+_,owner,s,staff,rows,_=sample_office()
+LeaveGrant.objects.create(employee_id=rows[0]['employee_id'], granted_minutes=480,granted_date=s.start_date,expiry_date=s.end_date)
+s.delete()
+for user in [owner,*staff]:
+    user.set_password({password!r})
+    user.save()
+
+"""
+        manage("shell", script=script)
+
+    def inspect(self, browser, password, db):
+        page = browser.new_page(locale="ko-KR", timezone_id="Asia/Seoul")
+        page.set_default_timeout(6500)
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on(
+            "response",
+            lambda r: (
+                errors.append((r.url, r.status))
+                if r.status >= 400 and not r.url.endswith("/auth/me/")
+                else None
+            ),
+        )
+        page.on("dialog", lambda d: d.accept())
+
+        def button(name):
+            page.get_by_role("button", name=name, exact=True).click()
+
+        def login(name):
+            if not page.url.endswith("/login") and page.url.startswith(url):
+                button("로그아웃")
+                page.wait_for_url("**/login")
+            staff = name != "owner"
+            page.set_viewport_size(dict(width=360 if staff else 1366, height=850))
+            page.goto(url + "/login")
+            page.locator("input").first.fill(name)
+            page.locator("input").last.fill(password)
+            button("로그인")
+            button("직원으로 입장" if staff else "관리자로 입장")
+            page.wait_for_url("**/dashboard", wait_until="networkidle")
+
+        def go(path):
+            page.goto(url + path, wait_until="networkidle")
+            assert page.evaluate(
+                "document.documentElement.scrollWidth<=innerWidth"
+            ), path
+
+        def link(name):
+            page.get_by_role("link", name=name, exact=True).click()
+
+        def query(sql):
+            with closing(sqlite3.connect(db)) as conn:
+                return conn.execute(sql).fetchall()
+
+        try:
+            login("staff0")
+            go("/my-leaves")
+            button("예정표 전 사전 신청")
+            page.locator("input[type=datetime-local]").first.fill("2027-01-04T06:00")
+            page.locator("input[type=datetime-local]").last.fill("2027-01-04T14:00")
+            button("+ 예상 교대 추가")
+            page.get_by_label("예상 교대", exact=True).select_option(index=1)
+            button("사전 신청")
+            page.get_by_text("승인을 요청했습니다.").wait_for()
+            assert query("select status,requested_minutes from leave_request") == [
+                ("pending", 420)
+            ]
+            login("owner")
+            go("/leaves")
+            button("신청 기간으로 초안 준비")
+            button("분석용 초안 생성")
+            page.get_by_text("이 초안으로 휴가 대안 비교").wait_for()
+            button("영향 분석")
+            link("승인 전 대안 비교")
+            button("조율 요청 등록")
+            button("대안 계산 요청")
+            page.get_by_text("대안별 영향 비교").wait_for()
+            assert not page.get_by_role("button", name="선택 및 동의 요청").count()
+            assert not query("select * from leave_transaction")
+            assert query("select status from schedule_version") == [("draft",)]
+            link("근무표 보기")
+            page.locator("a[href^='/schedules/']").filter(
+                has_text="상세 보기"
+            ).first.click()
+            button("실험용 확정")
+            page.get_by_text("근무표를 확정했습니다.").wait_for()
+            go("/leaves")
+            link("승인 전 조율")
+            button("조율 요청 등록")
+            button("대안 계산 요청")
+            button("선택 및 동의 요청")
+            page.get_by_text("대상자 전원의 동의가 필요합니다.").wait_for()
+            detail = page.url[len(url) :]
+            for name in ("staff0", "staff1"):
+                login(name)
+                go("/my-consents")
+                button("동의")
+                page.get_by_text("응답을 기록했습니다.").wait_for()
+                assert not query("select * from leave_transaction")
+            login("owner")
+            go(detail)
+            button("재계산 후 휴가 승인·차감 및 확정")
+            page.get_by_text("완료", exact=True).first.wait_for()
+            assert query("select status from leave_request") == [("approved",)]
+            assert query("select amount_minutes from leave_transaction") == [(-420,)]
+            assert query(
+                "select status from schedule_version order by version_number"
+            ) == [("superseded",), ("confirmed",)]
+            assert query(
+                "select a.employee_id from shift_assignment a join schedule_version v on a.version_id=v.id where v.status='confirmed'"
+            ) == [(2,)]
+            assert self.history == ["generate"] * 3 + ["calculate"] * 2 + [
+                "finalize"
+            ], self.history
+            go("/schedules")
+            page.locator("a[href^='/schedules/']").filter(
+                has_text="상세 보기"
+            ).first.click()
+            page.get_by_text("이전 배정과 비교", exact=True).click()
+            page.get_by_label("비교 버전").select_option(index=1)
+            page.get_by_text("기준 → 현재 · 변경 2건", exact=True).wait_for()
+            assert not errors, errors
+            print(
+                "PASS staff leave -> draft -> preview only -> confirmed base -> both consents -> approved, one debit of 420 min and new confirmed version (HTTP double)"
+            )
+        except Exception:
+            print(
+                page.url,
+                page.locator("body").inner_text()[-1100:],
+                self.history,
+                errors,
+            )
+            raise
+
+
+if __name__ == "__main__":
+    exercise(LeaveBridge())

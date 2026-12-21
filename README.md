@@ -1,0 +1,99 @@
+# Shift Planner
+
+**2026-12-21 검수** · [평가 10항목](EVALUATION.md) · [시연 순서와 화면](docs/Demo.md) · [팀장 검증 요청](docs/AI_EVIDENCE.md) · [재검사](docs/Verification.md)
+
+**AI 기반 교대 근무표 자동 생성 및 조건 조율 서비스** · SSAFY 16기 구미 캠퍼스 1반 10조 · 자율 주제
+
+관리자는 직원·계약·교대·인력 수요를 설정하고, 직원은 근무 선호·불가능 조건·연차를 등록합니다. 생성이 실패하면 관리자가 대안을 비교하고 영향을 받는 직원에게 동의를 요청합니다. Django가 재계산 결과와 동의 범위를 다시 검증합니다.
+
+**현재 실행 범위는 웹 서비스와 실험 환경입니다.** 기본 모드는 AI 서버 없이 v4 합성 사례를 재생합니다. 가상 기준표, 모의 충돌, 모의 재계산은 실제 최적화 결과가 아니며 확정할 수 없습니다. 실제 서버 연결과 법령 검토 전에는 운영 계산과 확정을 차단합니다.
+
+| 담당 | 범위 |
+|---|---|
+| 팀원 박채욱 | Vue, Django REST, MySQL, 실험 데이터, 인증·권한, 웹 검증, 커뮤니티, 연동 |
+| 팀장 박종현 | FastAPI, GMS, 법령 수집과 규칙 해석, OR-Tools CP-SAT, 비교 실험 |
+| 공동 | 내부 계약 확정, 데이터 사용 범위, 통합 테스트와 발표 |
+
+## 웹 담당 보완본
+
+[통합 전 입력 비교](contracts/README.md) · [보완 내용과 변경 파일](docs/Followup.md) · [관리자 화면](docs/evidence/00-dashboard.png) · [직원 화면](docs/evidence/08-staff.png)
+
+직원은 예정표가 없는 기간에 등록된 예상 교대를 선택해 휴가를 미리 신청할 수 있습니다. 관리자는 초안을 준비하고 영향과 대안을 검토합니다. 초안 자체로는 승인할 수 없습니다. 확정표와 일치하는 대기 휴가는 변경 대상자의 동의를 거친 후 관리자가 재계산과 함께 승인할 수 있습니다. 이 과정은 격리된 로컬 HTTP 테스트 서버로 검증했습니다. 기본 모의 모드에서는 재계산 결과를 확정할 수 없습니다.
+
+## 팀장 원본 별도 실행
+
+[Git Bash 실행 안내](team_ai/START_GIT_BASH.md). 팀장 원본 전체는 `team_ai/fp/`에 있으며 웹은 기존 모의 모드를 유지한다. 실제 연동은 계약 합의 전까지 보류한다.
+
+## 빠른 실행 · Windows Git Bash
+
+Python 3.11, Node.js 24 LTS와 npm을 사용합니다. 아래 명령은 압축 안의 `13-pjt`에서 시작합니다. 먼저 제공받은 Work_Core_Files 압축을 풀고 **내부의 07_Roster_Data_v4.zip과 06_ERD.sql**을 `13-pjt/data/`에 그대로 복사합니다. v4 ZIP을 다시 압축하면 해시가 달라집니다. 원본 없이 가입 및 직접 등록도 가능하지만 v4를 쓸 계획이라면 회원가입보다 적재를 먼저 합니다.
+
+```bash
+cd backend
+test -d .venv || py -3.11 -m venv .venv
+source .venv/Scripts/activate
+python -m pip install -r requirements.txt
+test -f .env || cp .env.example .env
+python manage.py check
+python manage.py migrate
+python manage.py audit_v4_sources ../data/07_Roster_Data_v4.zip
+python manage.py import_v4_data ../data/07_Roster_Data_v4.zip --sql ../data/06_ERD.sql --fixture fixtures/v4.json
+python manage.py validate_v4_data ../data/07_Roster_Data_v4.zip --sql ../data/06_ERD.sql
+python manage.py set_demo_password demo_a_manager
+python manage.py set_demo_password demo_a_d1
+python manage.py runserver 127.0.0.1:8000
+```
+
+적재는 처음 만든 실험 DB에 수행합니다. 빈 DB로 시작하려면 실행 전에 아직 사용하지 않은 파일을 `SQLITE_PATH`로 지정합니다. 새 사업장을 직접 등록하려면 v4 감사·적재·검증·실험 비밀번호 단계 대신 로그인 화면에서 가입합니다.
+
+프로젝트 루트에서 다른 Git Bash 터미널을 열어 다음을 실행합니다.
+
+```bash
+cd frontend
+test -f .env || cp .env.example .env
+npm ci
+npm run dev -- --host 127.0.0.1
+```
+
+[Vue 로그인](http://127.0.0.1:5173/login) · [Django 상태 확인](http://127.0.0.1:8000/api/v1/auth/csrf/) · [독립 FastAPI 문서](http://127.0.0.1:8001/docs). Vite가 /api를 Django로 전달합니다. macOS·Linux에서는 `python3.11 -m venv .venv`로 만든 뒤 `source .venv/bin/activate`를 사용합니다.
+
+실험 모드에서 DJANGO_SECRET_KEY가 비어 있으면 프로세스 시작마다 새 키를 생성하므로 재시작 후 다시 로그인합니다. 고정하려면 로컬에서 `python -c "import secrets;print(secrets.token_urlsafe(64))"`로 생성한 값을 backend/.env에만 둡니다. 프론트에는 공개 API 경로만 둡니다. 운영 모드는 HTTPS와 별도 긴 비밀키가 필요합니다. 운영 DB로 실험 DB를 재사용하지 마세요.
+
+## 5분 시연
+
+1. demo_a_manager로 가상 A사에 입장합니다. 근무표에서 2027년 1월 4일~31일 기간을 열고 주간·월간·직원별 배정과 실제 근로분을 확인합니다. 최초 v1은 NOT_RUN 합성 기준표입니다.
+2. **모의 계산 요청**을 누르고 새 실패 버전의 **조건 조율 요청**으로 이동합니다. 최초 생성 실패를 선택하고 조율 요청 등록 → 대안 계산 요청 → 첫 대안 선택 및 동의 요청을 진행합니다. 두 대안은 서로 다른 선택 선호를 제외하고 같은 합성표를 재생합니다.
+3. 로그아웃 후 demo_a_d1으로 입장해 변경 동의에서 본인 조건을 확인하고 동의합니다. 다시 관리자로 들어가 해당 조율 상세에서 모의 재계산을 누릅니다. 확정 불가 안내가 정상입니다. 중간에 조건을 바꿨다면 새 버전부터 다시 계산합니다.
+4. 휴가 관리에서 대기 신청의 영향 분석과 잔여량을 확인합니다. 승인은 직접 결정합니다. 승인 취소 시 사유를 기록하고 원거래가 복구되는지 확인합니다. 실험 기준일은 2027년 1월로 설정합니다.
+5. 근무 사례 추천에서 CMS를 선택하고 420분을 입력합니다. 추천 이유, 출처, 직종과 비교 목록을 확인합니다. 커뮤니티에는 모든 인증 사용자가 볼 수 있는 글만 작성합니다.
+
+## 서비스 구조와 기술 선택
+
+| 위치 | 역할 |
+|---|---|
+| backend/config | 세션, CSRF, DB와 환경 설정, URL 등록 |
+| backend/planner | 26개 업무 모델과 migration, 도메인별 함수형 API, 승인과 장부, 독립 검증 |
+| backend/planner/management | 원본 대조, fixture 변환, 적재와 검증, 법령 갱신 명령 |
+| frontend/src | Vue 3 SFC, Router, 인증·사업장 Pinia, Axios, Chart.js, 반응형 화면 |
+| contracts | 아직 팀 합의 전인 내부 계약과 가상 요청·응답 예 |
+| team_ai/fp | 독립 Git 정보를 포함한 팀장 원본. FastAPI 엔진과 팀장 Django 모듈 |
+| tests | 격리 SQLite 브라우저 시나리오 |
+| docs | DB·REST·검증·공식 요구사항과 미완료 항목 |
+
+26개 업무 테이블의 상호 참조를 한 migration으로 관리하려고 planner 한 앱 안에서 업무별 파일을 나눴습니다. 사용자만 AbstractUser를 확장합니다. 사업장 → 소속 → 직원 → 계약·휴가·선호, 사업장 → 근무표 → 버전 → 배정, 버전 → 조율 요청 → 대안 → 변경·동의 구조입니다. 생성 결과는 기존 배정을 수정하지 않고 별도 버전으로 보관합니다. [DB 대조 결과](docs/DB.md)와 [관계도](docs/ERD.md)를 참고하세요.
+
+## 추천과 AI의 구분
+
+CMS PBJ 표본 중 실제 직원별 하루 근로시간으로 분류된 사례만 사용합니다. 24시간 초과 표시, 비정상 시간과 직종 불명 기록을 제외하고 필요하면 직종을 일치시킵니다. 단위는 분이며 거리식은 `abs(Decimal(str(work_hours)) * 60 - working_minutes)`입니다. 거리가 작은 순, 동률이면 ID 순으로 기본 5건, 최대 20건을 반환합니다. 예를 들어 목표가 420분이면 7시간 사례가 8시간보다 먼저 나옵니다. 출퇴근 시각이나 국내 규정 준수 여부를 추정하지 않습니다. 비교 목록은 해당 세션에서 유지되며 JSON으로 백업·복원할 수 있습니다. 개인 작업공간에 복사한 비교 조건과 메모는 재로그인해도 남습니다. 서버의 저장 설정은 [보완 기록](docs/Followup.md)을 참고하세요.
+
+추천은 근로시간 거리 계산입니다. 팀장의 독립 FastAPI에서 CP-SAT 합성 생성 예제와 불가능 예제를 실행했습니다. 웹에서 실제로 생성·저장하려면 계약 합의와 연동 검증이 필요합니다. GMS 실행은 미검증이며 키는 서버에서 관리합니다. [실제 계약 비교](contracts/README.md)
+
+## 협업과 검증
+
+제안하는 브랜치 운영은 main 안정본, develop 통합, feature/auth·feature/schedules 등 기능 단위입니다. feat, fix, test, docs, refactor, chore로 변경 목적을 남기고 테스트 가능한 작은 단위마다 커밋합니다. 충돌 원인과 수정 결과를 MR에 기록합니다. 실제 GitLab 브랜치·커밋 캡처와 강사 Maintainer 등록은 팀 제출 단계에 필요합니다. 이 패키지는 외부 저장소에 push하지 않았습니다.
+
+- [실행 결과와 재현 명령](docs/Verification.md) · [공식 명세 대조](docs/Requirements.md) · [Codex 인수인계](CODEX_HANDOFF.md)
+- [전체 API](docs/API.md) · [사업장 설정](docs/CRUD.md) · [휴가 장부](docs/Leaves.md) · [독립 검증](docs/Validation.md)
+- [v4 fixture와 MySQL](docs/DB.md) · [팀장 서버 연결](contracts/README.md)
+
+원본 없이 커뮤니티만 확인하려면 별도 빈 실험 DB에서 migrate 후 `python manage.py loaddata community_demo`를 실행합니다. 비활성 가상 작성자와 글·댓글 각 한 건이 생깁니다. v4 전체 적재와 혼용하지 않습니다.

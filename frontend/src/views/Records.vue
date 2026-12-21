@@ -1,0 +1,337 @@
+<script setup>
+import { ref, computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
+import Feedback from '../components/Feedback.vue'
+import State from '../components/State.vue'
+import { useWork } from '../work'
+import { titles, fields } from '../records'
+import { list } from '../api'
+const { store, busy, error, note, run, write, rows } = useWork()
+const route = useRoute()
+const tabs = {
+  '/employees': ['employees', 'memberships', 'contracts'],
+  '/policies': ['law-versions', 'company-policies', 'rules'],
+  '/settings/shifts': ['shifts'],
+  '/settings/demands': ['demands'],
+  '/my-preferences': store.manager ? ['preferences'] : ['preferences', 'contracts'],
+}[route.path]
+const tab = ref(tabs[0]),
+  records = ref([]),
+  choices = ref({}),
+  employee = ref(null)
+const form = ref(null),
+  editing = ref(null),
+  query = ref('')
+const through = ref('')
+const path = computed(() =>
+  tab.value === 'contracts' ? 'employees/' + employee.value + '/contracts/' : tab.value + '/',
+)
+const editable = computed(
+  () =>
+    tab.value !== 'law-versions' &&
+    (store.manager || tab.value === 'preferences') &&
+    (tab.value !== 'contracts' || employee.value),
+)
+const mutable = computed(() => editable.value && !['company-policies', 'rules'].includes(tab.value))
+const columns = computed(() =>
+  fields[tab.value].filter(([key]) => key !== 'employee_id' || store.manager),
+)
+const filtered = computed(() =>
+  records.value.filter((item) =>
+    JSON.stringify(item).toLowerCase().includes(query.value.trim().toLowerCase()),
+  ),
+)
+const optionName = {
+  employees: (e) => e.name + ' · ' + e.employee_code,
+  memberships: (m) => '#' + m.id + ' · 사용자 ' + m.user_id,
+  shifts: (s) => s.code + ' · ' + s.start_time.slice(0, 5),
+  'law-versions': (l) => l.law_name + ' ' + l.article_number + ' · ' + l.effective_date,
+  'company-policies': (p) => p.title + ' v' + p.version,
+}
+async function load() {
+  records.value = []
+  const refs = columns.value.map(([, , t]) => t).filter((t) => optionName[t])
+  if (tab.value === 'contracts') refs.push('employees')
+  for (const t of refs) {
+    const data = t === 'law-versions' ? await list('law-versions/') : await rows(t + '/')
+    choices.value[t] = data.map((item) => ({ id: item.id, name: optionName[t](item) }))
+  }
+  if (tab.value === 'contracts') {
+    employee.value ??= choices.value.employees[0]?.id
+    if (!employee.value) return
+  }
+  records.value =
+    tab.value === 'law-versions' ? await list('law-versions/') : await rows(path.value)
+}
+function change(key) {
+  if (busy.value) return
+  tab.value = key
+  query.value = ''
+  form.value = null
+  run(load)
+}
+onMounted(() => run(load))
+function start(item) {
+  through.value = ''
+  editing.value = item?.id
+  form.value = {}
+  for (const [key, , type, init] of columns.value) {
+    let value = item ? item[key] : (init ?? null)
+    if (item && type === 'json') value = JSON.stringify(value)
+    if (item && type === 'skills') value = value.join(', ')
+    form.value[key] = value
+  }
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+function save() {
+  run(async () => {
+    const body = { ...form.value }
+    for (const [key, label, type, , optional] of columns.value) {
+      if (type === 'json') {
+        try {
+          body[key] = JSON.parse(body[key])
+        } catch {
+          throw Error(label + ' 형식을 확인하세요.')
+        }
+      }
+      if (type === 'skills')
+        body[key] = (body[key] || '')
+          .split(',')
+          .map((x) => x.trim())
+          .filter(Boolean)
+      if (optional && body[key] === '') body[key] = null
+    }
+    if (tab.value === 'preferences') {
+      if (!body.request_type.endsWith('_shift')) body.shift_id = null
+      if (body.request_type.startsWith('unavailable')) body.relaxable = false
+    }
+    if (tab.value === 'demands' && !editing.value && through.value) {
+      const first = Date.parse(body.work_date),
+        last = Date.parse(through.value)
+      if (last < first || last - first > 365 * 86400000)
+        throw Error('반복 기간은 시작일부터 최대 366일입니다.')
+      const demands = []
+      for (let day = first; day <= last; day += 86400000) {
+        demands.push({ ...body, work_date: new Date(day).toISOString().slice(0, 10) })
+      }
+      await write('environment/', { demands }, 'patch')
+    } else {
+      await write(
+        path.value + (editing.value ? editing.value + '/' : ''),
+        body,
+        editing.value ? 'patch' : 'post',
+      )
+    }
+    form.value = null
+    await load()
+  }, '저장했습니다. 이전 계산 결과의 유효성을 다시 확인하세요.')
+}
+function action(row, approve = false) {
+  if (!confirm(approve ? '검토한 규칙을 승인할까요?' : '선택한 항목을 삭제하거나 비활성화할까요?'))
+    return
+  run(async () => {
+    await write(
+      path.value + row.id + '/' + (approve ? 'approve/' : ''),
+      {},
+      approve ? 'post' : 'delete',
+    )
+    await load()
+  }, '처리했습니다.')
+}
+function locked(key) {
+  if (
+    tab.value === 'preferences' &&
+    ((key === 'shift_id' && !form.value.request_type.endsWith('_shift')) ||
+      (key === 'relaxable' && form.value.request_type.startsWith('unavailable')))
+  )
+    return true
+  return (
+    !!editing.value &&
+    ((tab.value === 'contracts' && key !== 'effective_to') ||
+      ['user_id', 'employee_id'].includes(key))
+  )
+}
+function display(value, type) {
+  if (type === 'bool') return value ? '예' : '아니요'
+  if (type === 'skills') return value.join(', ') || '—'
+  if (type === 'json') return JSON.stringify(value)
+  if (typeof type === 'object') return type[value] || value
+  if (optionName[type])
+    return choices.value[type]?.find((c) => c.id === value)?.name || value || '—'
+  return value ?? '—'
+}
+</script>
+<template>
+  <div class="stack">
+    <Feedback :busy :error :note />
+    <div class="segments" v-if="tabs.length > 1">
+      <button
+        :disabled="busy"
+        v-for="key in tabs"
+        :key="key"
+        :aria-pressed="key === tab"
+        :class="{ secondary: key !== tab }"
+        @click="change(key)"
+      >
+        {{ titles[key] }}
+      </button>
+    </div>
+    <p class="warn" v-if="route.path === '/policies'">
+      실험용 규칙과 미검증 법령으로는 운영 근무표를 확정할 수 없습니다. 회사 규정은 제목별로 새
+      버전이 저장됩니다.
+    </p>
+    <p v-if="tab === 'memberships'" class="muted">
+      직원이 가입 후 확인한 사용자 번호로 소속을 만들고 직원 정보에서 해당 소속을 선택하세요.
+    </p>
+    <label v-if="tab === 'contracts'"
+      >계약 대상
+      <select v-model="employee" :disabled="busy" @change="change(tab)">
+        <option v-for="o in choices.employees" :key="o.id" :value="o.id">{{ o.name }}</option>
+      </select>
+    </label>
+    <form class="card stack" v-if="form" @submit.prevent="save">
+      <h2>{{ titles[tab] }} {{ editing ? '수정' : '등록' }}</h2>
+      <fieldset class="grid" :disabled="busy">
+        <label v-for="[key, label, type, , optional] in columns" :key="key"
+          >{{ label }}
+          <select
+            v-if="optionName[type]"
+            v-model="form[key]"
+            :required="!optional"
+            :disabled="locked(key)"
+          >
+            <option :value="null">{{ optional ? '없음' : '선택하세요' }}</option>
+            <option v-for="o in choices[type]" :key="o.id" :value="o.id">{{ o.name }}</option>
+          </select>
+          <select v-else-if="typeof type === 'object'" v-model="form[key]" :disabled="locked(key)">
+            <option v-for="(name, k) in type" :key="k" :value="k">{{ name }}</option>
+          </select>
+          <select v-else-if="type === 'bool'" v-model="form[key]" :disabled="locked(key)">
+            <option :value="true">예</option>
+            <option :value="false">아니요</option>
+          </select>
+          <textarea v-else-if="type === 'long'" required v-model="form[key]"></textarea>
+          <input
+            v-else
+            :type="['date', 'number', 'time'].includes(type) ? type : 'text'"
+            :min="type === 'number' ? 0 : undefined"
+            :required="!optional && type !== 'skills'"
+            :disabled="locked(key)"
+            v-model="form[key]"
+          />
+        </label>
+        <label v-if="tab === 'demands' && !editing"
+          >매일 반복할 마지막 날 (선택)<input type="date" :min="form.work_date" v-model="through"
+        /></label>
+      </fieldset>
+      <p class="muted" v-if="tab === 'preferences'">
+        종일 요청은 교대 없이 저장하며, 근무 불가 조건은 조율 대상에서 제외합니다.
+      </p>
+      <div class="row">
+        <button :disabled="busy">저장</button
+        ><button class="secondary" type="button" @click="form = null">취소</button>
+      </div>
+    </form>
+    <div class="stack card">
+      <div class="row">
+        <h2>{{ titles[tab] }} · {{ filtered.length }}</h2>
+        <input
+          type="search"
+          v-model="query"
+          aria-label="목록에서 검색"
+          placeholder="목록에서 검색"
+          class="push"
+        />
+        <button v-if="editable && !form" :disabled="busy" @click="start()">
+          + {{ titles[tab] }} 등록
+        </button>
+      </div>
+      <p v-if="!filtered.length && !busy" class="muted">
+        표시할 {{ titles[tab] }} 내역이 없습니다.
+      </p>
+      <div class="scroll" tabindex="0" role="region" :aria-label="titles[tab] + ' 목록'" v-else>
+        <table>
+          <thead>
+            <tr>
+              <th>번호</th>
+              <th v-for="[key, label] in columns" :key="key">{{ label.split(' (예시')[0] }}</th>
+              <th v-if="tab === 'shifts'">실근로</th>
+              <th v-if="tab === 'rules'">상태</th>
+              <th v-if="tab === 'company-policies'">버전</th>
+              <th v-if="mutable">관리</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in filtered" :key="r.id">
+              <td>#{{ r.id }}</td>
+              <td v-for="[k, , t] in columns" :key="k">
+                <details v-if="t === 'long'">
+                  <summary>전문 보기</summary>
+                  <pre>{{ r[k] }}</pre>
+                </details>
+                <a
+                  v-else-if="t === 'link' && /^https?:\/\//.test(r[k])"
+                  :href="r[k]"
+                  target="_blank"
+                  rel="noopener"
+                  >원문</a
+                >
+                <template v-else>{{ display(r[k], t) }}</template>
+              </td>
+              <td v-if="tab === 'shifts'">{{ r.working_minutes }}분</td>
+              <td v-if="tab === 'company-policies'">v{{ r.version }}</td>
+              <td v-if="tab === 'rules'">
+                <State :value="r.status" />
+                <button
+                  v-if="store.manager && r.status === 'pending'"
+                  :disabled="busy"
+                  @click="action(r, true)"
+                >
+                  승인
+                </button>
+              </td>
+              <td v-if="mutable">
+                <button class="secondary" :disabled="busy || !!form" @click="start(r)">수정</button>
+                <button
+                  class="danger"
+                  v-if="tab !== 'contracts' && r.is_active !== false"
+                  :disabled="busy || !!form"
+                  @click="action(r)"
+                >
+                  {{ r.is_active ? '비활성화' : '삭제' }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</template>
+<style scoped>
+td button + button {
+  margin-left: 6px;
+}
+td:last-child:has(button) {
+  position: sticky;
+  right: 0;
+  background: #fff;
+  box-shadow: -1px 0 #e2e8f3;
+}
+th:last-child {
+  z-index: 2;
+}
+table:has(td:last-child button) th:last-child {
+  right: 0;
+}
+@media (max-width: 600px) {
+  td:last-child:has(button),
+  table:has(td:last-child button) th:last-child {
+    right: auto;
+  }
+}
+
+pre {
+  width: min(420px, 70vw);
+}
+</style>
