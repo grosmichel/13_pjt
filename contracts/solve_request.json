@@ -1,0 +1,74 @@
+{
+  "schema_version": "1-draft",
+  "workplace_id": 101,
+  "revision": 0,
+  "schedule_id": 106,
+  "base_version_id": null,
+  "mode": "GENERATE",
+  "demo_only": true,
+  "timezone": "Asia/Seoul",
+  "start_date": "2027-01-04",
+  "end_date": "2027-01-04",
+  "employees": [
+    {
+      "id": 102,
+      "workplace_id": 101,
+      "is_active": true,
+      "skill_codes": [
+        "example"
+      ]
+    }
+  ],
+  "contracts": [
+    {
+      "id": 103,
+      "employee_id": 102,
+      "weekly_minutes": 2100,
+      "employment_type": "regular",
+      "effective_from": "2027-01-04",
+      "effective_to": null
+    }
+  ],
+  "shifts": [
+    {
+      "id": 104,
+      "workplace_id": 101,
+      "code": "D",
+      "start_time": "06:00:00",
+      "end_time": "14:00:00",
+      "break_minutes": 60,
+      "break_start": "10:00:00",
+      "cross_midnight": false
+    }
+  ],
+  "demands": [
+    {
+      "id": 1005,
+      "workplace_id": 101,
+      "shift_id": 104,
+      "work_date": "2027-01-04",
+      "minimum_staff": 1,
+      "target_staff": 1,
+      "skill_requirements": {}
+    }
+  ],
+  "preferences": [],
+  "unavailable": [],
+  "approved_leave": [],
+  "baseline": [],
+  "fixed_assignments": [],
+  "verified_rules": [],
+  "law_versions": [],
+  "company_policies": [],
+  "historical_assignments": [],
+  "historical_work_minutes": [],
+  "history_complete": false,
+  "shift_families": {},
+  "event": {},
+  "accepted_changes": [],
+  "relax_preference_ids": [],
+  "time_limit_seconds": 10,
+  "operation": "generate",
+  "input_hash": "8a8d90d6d22093bedd453ae95e556b692a6397c92c217a1b0775b6f5f052bbbd",
+  "request_id": "mock-case-001"
+}

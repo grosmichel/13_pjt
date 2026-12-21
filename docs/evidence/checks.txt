@@ -1,0 +1,31 @@
+2026-12-21 · 통합 전 검증 환경의 실제 출력 발췌
+
+[별도 압축 해제 및 v4 감사]
+Using CPython 3.11.18
+files=113, CRC OK
+CMS PBJ 2025 Q3 = 1000
+CMS sample=100000, employee-days=99630
+inserted 4616, errors=0
+verified (no-op) 4616, errors=0
+added 74 packages in 5s
+
+[휴가 상태 보완 후 SQLite / Django]
+System check identified no issues (0 silenced).
+No changes detected
+110 passed, 3 skipped in 8.38s
+PASS 5 pending v4 leave adjustments: correct summary and detail, blocked before approval, read-only DB unchanged
+
+[MySQL / Django]
+('8.4.13', '127.0.0.1', datetime.datetime(2027, 1, 1, 9, 0))
+verified (no-op) 4616, errors=0
+verified (no-op) 4616, errors=0
+113 passed in 14.99s
+
+[Vue / Chromium / HTTP 대역]
+vite v8.4.4 building client environment for production...
+✓ 131 modules transformed.
+✓ built in 409ms
+PASS comparison, consent, leave approval and linked adjustment
+Browser checks passed
+PASS Vue → Django → HTTP double → SQLite: incorrect hash 502, unchanged DB; UNKNOWN 201, failed version, 1680 assignments preserved
+PASS staff leave -> draft -> preview only -> confirmed base -> both consents -> approved, one debit of 420 min and new confirmed version (HTTP double)

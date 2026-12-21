@@ -1,0 +1,73 @@
+# 업무 데이터 관계
+
+Django 모델에서 추출한 26개 업무 테이블과 43개 외래키다. 인증 프레임워크의 내부 관계는 제외했다. 물리 제약은 migration과 [DB 검증](DB.md)에서 확인한다.
+
+## 소속과 원본 연결
+
+| 테이블 | 외래키 → 대상 | 그 외 업무 열 |
+|---|---|---|
+| users | — | password, username, is_active, id, email |
+| workplace | — | id, name, industry, headcount, work_system, revision |
+| membership | user_id → users<br>workplace_id → workplace | id, role, is_active |
+| employee | workplace_id → workplace<br>membership_id? → membership<br>source_scenario_id? → source_scenario | id, employee_code, name, skill_codes, is_active |
+| employment_contract | employee_id → employee | id, weekly_minutes, employment_type, effective_from, effective_to? |
+| dataset | — | id, title, source_url, license, version, file_hash |
+| source_scenario | dataset_id → dataset | id, source_key, country, original_data, record_count |
+
+## 정책과 교대 조건
+
+| 테이블 | 외래키 → 대상 | 그 외 업무 열 |
+|---|---|---|
+| law_version | — | id, external_law_id, law_name, article_number, content, effective_date, source_url, fetched_at |
+| company_policy | workplace_id → workplace | id, title, version, content, effective_date |
+| constraint_rule | workplace_id → workplace<br>law_version_id? → law_version<br>company_policy_id? → company_policy<br>approved_by_id? → users | id, rule_type, parameters, priority, relaxable, status |
+| shift_type | workplace_id → workplace | id, code, start_time, end_time, break_minutes, break_start?, cross_midnight |
+| staffing_demand | workplace_id → workplace<br>shift_id → shift_type | id, work_date, minimum_staff, target_staff, skill_requirements |
+| work_preference | employee_id → employee<br>shift_id? → shift_type | id, work_date, request_type, weight, relaxable |
+
+## 휴가 장부
+
+| 테이블 | 외래키 → 대상 | 그 외 업무 열 |
+|---|---|---|
+| leave_grant | employee_id → employee | id, granted_minutes, granted_date, expiry_date |
+| leave_request | employee_id → employee | id, start_at, end_at, requested_minutes, leave_type, status, created_at |
+| leave_transaction | grant_id → leave_grant<br>request_id → leave_request | id, amount_minutes, transaction_type, created_at |
+| leave_review | request_id → leave_request<br>reviewer_id? → users | id, stage, recommendation, reason, analysis_result, input_revision |
+
+## 근무표와 조율
+
+| 테이블 | 외래키 → 대상 | 그 외 업무 열 |
+|---|---|---|
+| schedule | workplace_id → workplace | id, start_date, end_date, status |
+| schedule_version | schedule_id → schedule<br>parent_version_id? → schedule_version | id, version_number, status, solver_status, input_snapshot, metrics, applied_rule_snapshot |
+| shift_assignment | version_id → schedule_version<br>employee_id → employee<br>shift_id → shift_type | id, work_date, is_locked |
+| adjustment_request | base_version_id → schedule_version<br>leave_request_id? → leave_request<br>created_by_id → users | id, event_type, event_parameters, user_request, status |
+| adjustment_proposal | request_id → adjustment_request | id, option_number, changed_assignments, additional_minutes, solver_status, validation_result, metrics, explanation, status |
+| assignment_change | proposal_id → adjustment_proposal<br>employee_id → employee<br>old_shift_id? → shift_type<br>new_shift_id? → shift_type | id, work_date |
+| employee_consent | proposal_id → adjustment_proposal<br>employee_id → employee<br>confirmed_by_id? → users | id, status, responded_at? |
+
+## 커뮤니티
+
+| 테이블 | 외래키 → 대상 | 그 외 업무 열 |
+|---|---|---|
+| post | author_id → users | id, title, content, created_at, updated_at |
+| comment | post_id → post<br>author_id → users | id, content, created_at |
+
+물음표는 NULL 허용 열이다. post를 삭제하면 해당 comment가 함께 삭제되고 나머지 업무 FK는 PROTECT다.
+
+## 확정 이력과 동의 관계
+
+```mermaid
+flowchart TD
+S["근무표"] --> V["버전"]
+V --> A["배정"]
+V --> R["조율 요청"]
+L["승인 휴가"] --> R
+R --> P["대안"]
+P --> D["배정 변경"]
+P --> C["직원 동의"]
+E["직원"] --> C
+E --> A
+E --> D
+V -->|부모 버전| V
+```
