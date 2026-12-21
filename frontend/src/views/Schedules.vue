@@ -129,7 +129,7 @@ function create() {
   })
 }
 function removeDraft() {
-  if (!confirm('아직 버전이 없는 이 기간을 삭제할까요?')) return
+  if (!confirm('이 근무표를 삭제할까요? 모든 버전, 배정, 조율·동의 기록이 함께 삭제되며 되돌릴 수 없습니다.')) return
   run(async () => {
     await write('schedules/' + id + '/', {}, 'delete')
     await router.replace('/schedules')
@@ -209,12 +209,8 @@ function calculate(publish) {
         <div class="row">
           <h2>{{ schedule.start_date }} ~ {{ schedule.end_date }}</h2>
           <State :value="schedule.status" />
-          <button
-            v-if="!busy && !error && !versions.length && schedule.status === 'draft'"
-            class="danger"
-            @click="removeDraft"
-          >
-            초안 삭제
+          <button v-if="!error" class="danger" :disabled="busy" @click="removeDraft">
+            근무표 삭제
           </button>
           <button
             v-if="!versions.some((item) => item.status === 'confirmed')"
