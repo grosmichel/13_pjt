@@ -63,7 +63,7 @@ class LawApiTests(TestCase):
             return self.client.get(url), fake
 
     def test_search_returns_normalized_results(self):
-        res, fake = self.call("/api/laws/?query=근로기준법")
+        res, fake = self.call("/api/v1/laws/?query=근로기준법")
         self.assertEqual(res.status_code, 200)
         body = res.json()
         self.assertEqual(body["total"], 1)
@@ -72,12 +72,12 @@ class LawApiTests(TestCase):
         self.assertEqual(fake.requests[0].url.params["query"], "근로기준법")
 
     def test_search_requires_query(self):
-        res, fake = self.call("/api/laws/")
+        res, fake = self.call("/api/v1/laws/")
         self.assertEqual(res.status_code, 400)
         self.assertEqual(fake.requests, [])
 
     def test_detail_returns_only_articles_50_and_54(self):
-        res, fake = self.call("/api/laws/labor-standards/")
+        res, fake = self.call("/api/v1/laws/labor-standards/")
         self.assertEqual([r.url.path.rsplit("/", 1)[-1] for r in fake.requests], ["lawSearch.do", "lawService.do"])
         self.assertEqual(fake.requests[1].url.params["MST"], "286771")  # 검색으로 찾은 현행 MST
         self.assertEqual(res.status_code, 200)
@@ -87,53 +87,53 @@ class LawApiTests(TestCase):
         self.assertEqual(len(body["articles"][1]["paragraphs"]), 1)  # 항이 단일 객체여도 리스트로
 
     def test_detail_article_filter(self):
-        res, _ = self.call("/api/laws/labor-standards/?article=50")
+        res, _ = self.call("/api/v1/laws/labor-standards/?article=50")
         articles = res.json()["articles"]
         self.assertEqual(len(articles), 1)
         self.assertIn("40시간", articles[0]["paragraphs"][0]["content"])
 
     def test_detail_other_article_is_404(self):
-        res, _ = self.call("/api/laws/labor-standards/?article=43의2")
+        res, _ = self.call("/api/v1/laws/labor-standards/?article=43의2")
         self.assertEqual(res.status_code, 404)
 
     def test_detail_unknown_article_is_404(self):
-        res, _ = self.call("/api/laws/labor-standards/?article=999")
+        res, _ = self.call("/api/v1/laws/labor-standards/?article=999")
         self.assertEqual(res.status_code, 404)
 
     def test_detail_non_numeric_mst_is_400(self):
-        res, fake = self.call("/api/laws/labor-standards/?mst=abc")
+        res, fake = self.call("/api/v1/laws/labor-standards/?mst=abc")
         self.assertEqual(res.status_code, 400)
         self.assertEqual(fake.requests, [])
 
     @override_settings(LAW_API_OC="")
     def test_missing_key_is_503(self):
-        res, _ = self.call("/api/laws/?query=근로기준법")
+        res, _ = self.call("/api/v1/laws/?query=근로기준법")
         self.assertEqual(res.status_code, 503)
         self.assertEqual(res.json(), {"error_code": "LAW_API_CONFIG_MISSING"})
 
     def test_auth_failure_is_502_without_key_leak(self):
-        res, _ = self.call("/api/laws/?query=근로기준법", FakeLawApi(status_code=401, text="denied"))
+        res, _ = self.call("/api/v1/laws/?query=근로기준법", FakeLawApi(status_code=401, text="denied"))
         self.assertEqual(res.status_code, 502)
         self.assertEqual(res.json()["error_code"], "LAW_API_AUTH_FAILED")
         self.assertNotIn("test-oc-secret", res.content.decode("utf-8"))
 
     def test_not_subscribed_html(self):
-        res, _ = self.call("/api/laws/labor-standards/", FakeLawApi(text="<html>미신청 API 입니다</html>"))
+        res, _ = self.call("/api/v1/laws/labor-standards/", FakeLawApi(text="<html>미신청 API 입니다</html>"))
         self.assertEqual(res.json()["error_code"], "LAW_API_NOT_SUBSCRIBED")
 
     def test_server_error_is_retried(self):
         fake = FakeLawApi(status_code=503, text="busy")
-        res, _ = self.call("/api/laws/?query=근로기준법", fake)
+        res, _ = self.call("/api/v1/laws/?query=근로기준법", fake)
         self.assertEqual(res.status_code, 502)
         self.assertEqual(len(fake.requests), services.MAX_RETRIES + 1)
 
     def test_detail_with_mst_skips_search(self):
-        res, fake = self.call("/api/laws/labor-standards/?mst=285279")
+        res, fake = self.call("/api/v1/laws/labor-standards/?mst=285279")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(len(fake.requests), 1)
         self.assertEqual(fake.requests[0].url.params["MST"], "285279")
 
     def test_detail_law_not_found(self):
-        res, _ = self.call("/api/laws/labor-standards/", FakeLawApi(body={"LawSearch": {"totalCnt": "0"}}))
+        res, _ = self.call("/api/v1/laws/labor-standards/", FakeLawApi(body={"LawSearch": {"totalCnt": "0"}}))
         self.assertEqual(res.status_code, 502)
         self.assertEqual(res.json()["error_code"], "LAW_NOT_FOUND")

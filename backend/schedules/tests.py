@@ -4,7 +4,7 @@ from django.core.management import call_command
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-URL = "/api/schedules/check-feasibility/"
+URL = "/api/v1/schedules/check-feasibility/"
 
 
 class FeasibilityTests(TestCase):
@@ -16,7 +16,7 @@ class FeasibilityTests(TestCase):
         return self.client.post(URL, body, format="json")
 
     def test_list(self):
-        res = self.client.get("/api/schedules/")
+        res = self.client.get("/api/v1/schedules/")
         self.assertEqual(len(res.json()), 8)
 
     def test_leave_breaks_demand_and_manager(self):
