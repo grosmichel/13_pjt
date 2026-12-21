@@ -21,6 +21,3 @@ dist/
 .idea/
 .vscode/
 .DS_Store
-
-# 독립 팀장 저장소 (원본 .git 포함)
-/team_ai/fp/
