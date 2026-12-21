@@ -9,12 +9,21 @@
 | 메서드 | 경로 | 입력과 반환 |
 |---|---|---|
 | GET | auth/csrf/ | 익명 허용, csrfToken |
-| POST | auth/signup/ | username, email, password, password_confirm. 201과 세션 |
+| POST | auth/signup/ | username, email, password, password_confirm, account_type. `employee`는 이메일 초대용 계정이며 `manager` 또는 기존 클라이언트의 생략은 사업장 생성 가능. 201과 세션 |
 | POST | auth/login/ | username, password. 200과 세션 |
 | POST | auth/logout/ | 204. 세션 비교 목록 초기화. 개인 작업공간 사본 유지 |
-| GET | auth/me/ | id, username, email, mode, mock |
+| GET, PATCH | auth/me/ | id, username, email, mode, mock. PATCH는 email만 수정 |
+| POST | auth/password/ | current_password, password, password_confirm. 성공 204와 현재 세션 갱신, 다른 세션은 만료 |
+| POST | auth/deactivate/ | current_password. 성공 204와 로그아웃, 활성 관리자 소속이 있으면 409 |
+| POST | auth/invitations/accept/ | 로그인 후 이메일 링크의 token 제출. 일치하는 이메일이면 직원 소속과 직원 연결을 생성. 최초 201, 이미 연결된 같은 소속 200 |
 | GET, POST | workplaces/ | 소속 목록 또는 name, industry, headcount, work_system으로 생성. 최초 사용자가 관리자 |
 | GET, PATCH | workplaces/{wid}/ | 소속 조회, 관리자만 expected_revision과 변경 필드 전송 |
+| GET | workplaces/{wid}/schedules/{sid}/planning-history/ | 관리자만 사용. 시작 전 7일 범위와 해당 사업장 확정표의 직원·날짜, 직접 보완 가능 여부 |
+| POST | workplaces/{wid}/invitations/ | 관리자만 사용. employee_id, email. SMTP 전송 요청 성공 202, 메일 설정 또는 전송 실패 503 |
+| GET | workplaces/{wid}/data/ | 관리자용 건수, 변경 번호, 현재 계약 누락, 최근 휴가 신청 시각, 교대별 집계 |
+| POST | workplaces/{wid}/data/employees/preview/ | 관리자만 사용. csv 문자열을 검사하고 정규화한 rows와 revision 반환 |
+| POST | workplaces/{wid}/data/employees/import/ | csv와 미리보기 expected_revision. 성공 201, 변경 번호 불일치 409 |
+| GET | workplaces/{wid}/data/export/{kind}/ | 관리자만 사용. employee-template, employees, contracts, schedules, leaves, adjustments UTF-8 CSV |
 | GET | law-versions/ 및 law-versions/{id}/ | 조문, 시행일, 출처와 수집 시각. law_name과 effective_date로 검색. 지정일까지의 기록이며 최신성은 별도 검토 |
 | GET | datasets/ | 제목, 이용조건, 출처, 버전, 사례 수 |
 | GET | datasets/{id}/scenarios/ | q는 사례키 부분 검색. country, job_code 선택 |

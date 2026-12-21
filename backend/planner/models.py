@@ -11,6 +11,10 @@ class User(AbstractUser):
 
     id = models.BigAutoField(primary_key=True)
     email = models.EmailField(max_length=254)
+    EMPLOYEE_ACCOUNT_GROUP = "employee_account"
+
+    def is_employee_account(self):
+        return self.groups.filter(name=self.EMPLOYEE_ACCOUNT_GROUP).exists()
 
     class Meta:
         db_table = "users"

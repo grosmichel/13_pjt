@@ -20,9 +20,21 @@
 
 직원은 예정표가 없는 기간에 등록된 예상 교대를 선택해 휴가를 미리 신청할 수 있습니다. 관리자는 초안을 준비하고 영향과 대안을 검토합니다. 초안 자체로는 승인할 수 없습니다. 확정표와 일치하는 대기 휴가는 변경 대상자의 동의를 거친 후 관리자가 재계산과 함께 승인할 수 있습니다. 이 과정은 격리된 로컬 HTTP 테스트 서버로 검증했습니다. 기본 모의 모드에서는 재계산 결과를 확정할 수 없습니다.
 
-## 팀장 원본 별도 실행
+## 계산 서버 실행
 
-[Git Bash 실행 안내](team_ai/START_GIT_BASH.md). 팀장 원본 전체는 `team_ai/fp/`에 있으며 웹은 기존 모의 모드를 유지한다. 실제 연동은 계약 합의 전까지 보류한다.
+팀장 엔진 소스는 `backend/engine/`에 포함되어 있습니다. Django와 FastAPI는 각각 실행합니다. 아래 명령은 프로젝트 루트에서 새 Git Bash 터미널로 실행합니다.
+
+```bash
+cd backend
+test -d .venv-engine || py -3.11 -m venv .venv-engine
+source .venv-engine/Scripts/activate
+python -m pip install -r requirements-engine.txt
+python -m uvicorn engine.api.main:app --host 127.0.0.1 --port 8001
+```
+
+엔진을 테스트하려면 `.venv-engine`에서 `python -m pytest -q -c pytest-engine.ini`를 실행합니다. Django는 기존 `backend/.venv`에서 8000번으로 실행합니다. 기존 모의 모드는 기본값이며, 별도 실험 사업장에서 동일 장비의 FastAPI를 연결해 주간 교대 초안을 계산할 수 있습니다. [연결 설정과 지원 범위](contracts/README.md#팀장-zip의-최초-생성-연결)
+
+이 작업 환경에서는 팀장 전체 원본과 `README.zip`을 프로젝트 밖의 `../team-original-archive/`에 보관합니다. 실행은 `backend/engine/`과 별도 엔진 가상환경을 사용합니다.
 
 ## 빠른 실행 · Windows Git Bash
 
@@ -57,7 +69,13 @@ npm run dev -- --host 127.0.0.1
 
 [Vue 로그인](http://127.0.0.1:5173/login) · [Django 상태 확인](http://127.0.0.1:8000/api/v1/auth/csrf/) · [독립 FastAPI 문서](http://127.0.0.1:8001/docs). Vite가 /api를 Django로 전달합니다. macOS·Linux에서는 `python3.11 -m venv .venv`로 만든 뒤 `source .venv/bin/activate`를 사용합니다.
 
-실험 모드에서 DJANGO_SECRET_KEY가 비어 있으면 프로세스 시작마다 새 키를 생성하므로 재시작 후 다시 로그인합니다. 고정하려면 로컬에서 `python -c "import secrets;print(secrets.token_urlsafe(64))"`로 생성한 값을 backend/.env에만 둡니다. 프론트에는 공개 API 경로만 둡니다. 운영 모드는 HTTPS와 별도 긴 비밀키가 필요합니다. 운영 DB로 실험 DB를 재사용하지 마세요.
+실험 모드에서 DJANGO_SECRET_KEY가 비어 있으면 Django가 Git 제외 경로인 `backend/.local-secret.key`에 첫 실행 키를 보관해 재시작 후에도 세션을 유지합니다. 운영 모드는 HTTPS와 별도로 관리하는 50자 이상의 DJANGO_SECRET_KEY가 필요합니다. 프론트에는 공개 API 경로만 둡니다.
+
+로그인한 사용자는 우측 계정 메뉴의 **계정 설정**에서 이메일과 비밀번호를 수정하고 계정을 비활성화할 수 있습니다. 관리자는 **사업장 데이터**에서 등록 현황과 초기 설정 누락을 확인하고, 직원 CSV의 미리보기·확정 등록 또는 사업장별 내보내기를 할 수 있습니다. [데이터 관리](docs/DB.md#사업장-데이터-화면) · [보안 검수](docs/SECURITY_AUDIT.md)
+
+회원가입에서 **관리자**를 선택하면 사업장 만들기, **직원**을 선택하면 사업장 초대 안내가 열립니다. 관리자는 **직원 관리**에서 직원 기록을 등록한 뒤 **이메일 초대**를 보냅니다. 직원은 받은 링크를 열어 초대받은 이메일을 계정에 등록한 뒤 수락합니다. 초대 링크는 24시간 동안 유효합니다. 직원 가입 유형은 저장되며, 관리자 권한은 사업장별 소속으로 결정됩니다. 실제 이메일을 보내려면 backend/.env에 `PUBLIC_APP_URL`, `EMAIL_HOST`, `EMAIL_PORT`, `DEFAULT_FROM_EMAIL`과 해당 SMTP 서버의 인증 설정을 지정합니다.
+
+**근무표 생성**에서 기간을 선택하고 한 번 제출하면 기간 저장, 계산 요청, 결과 화면 이동이 이어집니다. 유효한 계산 배정이 오면 표가 표시됩니다. 기본 모드에서는 모의 충돌과 조율 흐름을, 로컬 팀장 엔진 연결 모드에서는 지원 범위의 실제 생성 초안을 확인할 수 있습니다. [AI 검증 기록](docs/AI_EVIDENCE.md)
 
 ## 5분 시연
 
@@ -76,7 +94,7 @@ npm run dev -- --host 127.0.0.1
 | backend/planner/management | 원본 대조, fixture 변환, 적재와 검증, 법령 갱신 명령 |
 | frontend/src | Vue 3 SFC, Router, 인증·사업장 Pinia, Axios, Chart.js, 반응형 화면 |
 | contracts | 아직 팀 합의 전인 내부 계약과 가상 요청·응답 예 |
-| team_ai/fp | 독립 Git 정보를 포함한 팀장 원본. FastAPI 엔진과 팀장 Django 모듈 |
+| backend/engine | 팀장 FastAPI 패키지, CP-SAT 규칙, 합성 예제와 엔진 테스트 |
 | tests | 격리 SQLite 브라우저 시나리오 |
 | docs | DB·REST·검증·공식 요구사항과 미완료 항목 |
 

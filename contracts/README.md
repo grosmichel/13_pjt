@@ -1,10 +1,18 @@
 # Django와 팀장 서버의 연동 초안
 
+## 팀장 ZIP의 최초 생성 연결
+
+`README.zip`의 Django 쪽 입력·응답 매핑을 `planner/engine_adapter.py`에 반영했다. 동일 장비의 권한이 제한된 실험 환경에서 팀장 엔진을 기동한 뒤 Django `.env`에 `APP_MODE=demo`, `AI_MOCK=0`, `AI_CONTRACT=engine`, `AI_SERVER_URL=http://127.0.0.1:8001`을 설정한다. 엔진 경로는 기존 `POST /internal/v1/solve`다. 기본 모의 시연은 `AI_MOCK=1`로 유지되며 `AI_CONTRACT=draft`는 기존 웹 초안 계약이다.
+
+실제 생성 실험에는 별도 사업장에 당일 종료 교대, 기간 전체에 유효한 직원별 계약 1건, 자격 조건 없이 최소·목표 인원이 같은 수요, 승인된 최소 휴식·최대 연속 근무일 규칙을 등록한다. 최대 31일, 종일 근무 불가와 승인된 휴가의 시간대를 근무 가능 조건에 반영한다. 야간·유급휴게·주휴·이전 근무 이력·REPAIR·LEAVE_CHECK 등 미지원 입력은 Django가 차단한다. 기존 v4 시연은 모의 모드를 사용한다.
+
+이 엔진 버전은 응답에 웹 요청 식별자나 입력 해시를 포함하지 않는다. 어댑터는 같은 HTTP 요청의 응답을 웹 형식으로 변환하며 절차 식별자는 로컬에서 연결한다. 엔진 인증 지원 전까지 요청은 직접 루프백 연결로 제한한다. 저장 전에 기존 Django 배정·사업장·변경 번호 검증을 적용하며 엔진 생성 결과는 실험용 초안으로만 보관한다.
+
 첨부 v4 api/README와 요청·응답 예시를 바탕으로 추가 필드를 제안한다. **합의 전 초안**이며 이 디렉터리의 두 JSON은 개인 정보가 없는 자체 합성 예시다. solve_response.json은 실패 흐름을 보이기 위한 모의 데이터다. 배정 불가능성을 증명하지 않는다.
 
 ## 복원본 FastAPI 실측
 
-`team_ai/fp`에서 `python -m uvicorn engine.api.main:app --port 8001 --reload`로 실행한다. 기존 프로세스가 8001을 사용 중인 검수에서는 18001을 사용했다. 이 디렉터리의 패키지는 `engine`이며 옛 명령의 `backend.engine`은 import에 실패한다. `/docs`와 `/openapi.json`은 각각 200이고, 공개 스키마의 업무 경로는 `POST /internal/v1/solve` 하나다. 직접 예시 두 건의 응답은 200, `OPTIMAL` 배정 33건과 `INFEASIBLE` 배정 0건이다. 둘 다 `demo_only=true`였다.
+현재 실행 경로는 `backend/`이며 엔진 가상환경에서 `python -m uvicorn engine.api.main:app --host 127.0.0.1 --port 8001`을 실행한다. 원본 검수에서는 18001을 사용했다. `/docs`와 `/openapi.json`은 각각 200이고, 공개 스키마의 업무 경로는 `POST /internal/v1/solve` 하나다. 직접 예시 두 건의 응답은 200, `OPTIMAL` 배정 33건과 `INFEASIBLE` 배정 0건이다. 둘 다 `demo_only=true`였다.
 
 | 구분 | 실측 및 코드 대조 | 연결 조건 |
 |---|---|---|
@@ -21,7 +29,7 @@ FastAPI가 실행 중일 때 프로젝트 루트의 별도 Git Bash에서 아래
 ```bash
 curl -fsS http://127.0.0.1:8001/openapi.json
 curl -sS -i -H 'Content-Type: application/json' \
-  --data-binary @team_ai/fp/engine/tests/sample_generate_request.json \
+  --data-binary @backend/engine/tests/sample_generate_request.json \
   http://127.0.0.1:8001/internal/v1/solve
 curl -sS -i -H 'Content-Type: application/json' \
   --data-binary @contracts/solve_request.json \
@@ -30,7 +38,7 @@ curl -sS -i -H 'Content-Type: application/json' \
 
 ## 연결
 
-1. 박종현 담당 서버에서 별도 환경에 GMS_API_KEY, GMS_BASE_URL, GMS_MODEL, LAW_API_OC와 내부 인증키를 둔다. 팀장 원본은 `team_ai/fp/`에 별도 보존했다. 실제 키는 넣지 않았다.
+1. 박종현 담당 서버에서 별도 환경에 GMS_API_KEY, GMS_BASE_URL, GMS_MODEL, LAW_API_OC와 내부 인증키를 둔다. 팀장 전체 원본은 프로젝트 밖 보관본에 있으며 실행에는 `backend/engine/`을 사용한다. 실제 키는 넣지 않았다.
 2. Django backend/.env에서 APP_MODE=demo를 유지한다. 계약 합의 후 AI_SERVER_URL에 내부 서버의 기본 주소, AI_INTERNAL_TOKEN에 같은 인증키를 넣고 AI_MOCK=0으로 재시작한다. 기본 주소는 로컬 8001번이다. 다른 서버와 통신할 때는 HTTPS를 사용한다. Vite에는 토큰을 두지 않는다.
 3. Django가 Authorization Bearer 인증으로 POST /internal/v1/solve를 호출한다. 연결 3초, 읽기 45초, 리디렉션 불허. 일반 Vue 요청은 60초, 두 진단을 실행하는 연차 분석은 110초다. 외부 호출 중 DB 잠금을 유지하지 않는다.
 4. backend/planner/solver_payload.py의 payload, solve와 solver.py의 checked, finish가 교체 지점이다. 업무 DB의 쓰기 권한은 Django에만 있다. 로컬 HTTP 대역 검사는 `pytest -q planner/test_contract_http.py`로 실행한다.

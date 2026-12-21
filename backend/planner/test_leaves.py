@@ -127,8 +127,7 @@ def review(office, action, rev=1, key=None, reason="", client=None):
     )
 
 
-def test_approval_and_reversal_are_idempotent(office, settings):
-    settings.AI_CONTRACT = "engine"  # 실제 기본값: 엔진 미지원 LEAVE_CHECK 는 NOT_RUN
+def test_approval_and_reversal_are_idempotent(office):
     grant(office)
     response = submit(office)
     assert response.status_code == 201
@@ -261,7 +260,6 @@ def test_overnight_grants_by_calendar_day(office):
 
 
 def test_demo_witness_only_in_demo(office, settings):
-    settings.AI_CONTRACT = "engine"  # 실제 기본값: 엔진 미지원 LEAVE_CHECK 는 NOT_RUN
     ScheduleVersion.objects.update(
         status="draft",
         solver_status="NOT_RUN",

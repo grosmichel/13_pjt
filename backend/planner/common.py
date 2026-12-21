@@ -1,11 +1,20 @@
+from datetime import datetime, time, timedelta
+
 from django.db import IntegrityError
 from django.db.models import F
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.views import exception_handler
 from .models import Membership, Workplace
+
+
+def leave_date_window(first_day, last_day):
+    start = timezone.make_aware(datetime.combine(first_day, time.min))
+    end = timezone.make_aware(datetime.combine(last_day + timedelta(days=1), time.min))
+    return {"end_at__gte": start, "start_at__lt": end}
 
 
 class Conflict(APIException):

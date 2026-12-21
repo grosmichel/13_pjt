@@ -192,5 +192,29 @@ for user in [owner,*staff]:
             raise
 
 
+class GenerateBridge(LeaveBridge):
+    def inspect(self, browser, password, db):
+        page = browser.new_page(locale="ko-KR")
+        page.goto(url + "/login")
+        page.get_by_label("아이디").fill("owner")
+        page.get_by_label("비밀번호").fill(password)
+        page.get_by_role("button", name="로그인", exact=True).click()
+        page.get_by_role("button", name="관리자로 입장", exact=True).click()
+        page.wait_for_url("**/dashboard")
+        page.goto(url + "/schedules/create")
+        page.get_by_label("시작일").fill("2027-01-04")
+        page.get_by_label("종료일").fill("2027-01-04")
+        page.get_by_role("button", name="근무표 생성", exact=True).click()
+        page.wait_for_url("**/schedules/*?version=*")
+        page.get_by_text("실험 결과", exact=True).wait_for()
+        page.get_by_role("table").wait_for()
+        assert self.history == ["generate"], self.history
+        with closing(sqlite3.connect(db)) as conn:
+            assert conn.execute("select status from schedule_version").fetchall() == [("draft",)]
+            assert conn.execute("select count(*) from shift_assignment").fetchone() == (1,)
+        print("PASS create schedule -> one generate request -> displayed draft grid (HTTP double)")
+
+
 if __name__ == "__main__":
     exercise(LeaveBridge())
+    exercise(GenerateBridge())

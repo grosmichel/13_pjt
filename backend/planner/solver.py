@@ -34,6 +34,7 @@ from .solver_payload import (
     SUCCESS,
     BadResponse,
     assignment_rows,
+    confirmed_assignments,
     digest,
     duration,
     json_data,
@@ -182,6 +183,7 @@ def version_data(v, *, brief=False):
         and not settings.AI_MOCK
         and m.get("solver_run") is True
         and m.get("mock") is False
+        and m.get("solver_contract") != "engine"
         and settings.APP_MODE == "demo"
         and v.input_snapshot.get("revision") == v.schedule.workplace.revision
     )
@@ -305,6 +307,8 @@ def save_version(s, data, response, ticket, parent=None, manual=None):
         conflicts=response.get("conflicts", []),
         stages=response.get("stages", []),
     )
+    if response.get("solver_contract") == "engine":
+        score["solver_contract"] = "engine"
     version = ScheduleVersion.objects.create(
         schedule=s,
         version_number=last + 1,
@@ -335,6 +339,7 @@ def publish(v, request, wid):
         or v.solver_status not in SUCCESS
         or not v.metrics.get("solver_run")
         or v.metrics.get("mock") is not False
+        or v.metrics.get("solver_contract") == "engine"
         or settings.APP_MODE != "demo"
         or settings.AI_MOCK
         or not v.metrics.get("demo_only")
@@ -1131,11 +1136,29 @@ def calculate(request, wid, aid, pid=None):
         result = solve(data)
 
 
+@api_view(["GET"])
+def planning_history(request, wid, sid):
+    member(request, wid, manager=True)
+    schedule = get_object_or_404(Schedule, workplace_id=wid, pk=sid)
+    start = schedule.start_date - timedelta(days=7)
+    end = schedule.start_date - timedelta(days=1)
+    rows = confirmed_assignments(schedule, start, end).filter(
+        employee__workplace_id=wid, shift__workplace_id=wid
+    ).order_by("work_date", "employee_id").values("employee_id", "work_date")
+    return Response({
+        "start_date": start,
+        "end_date": end,
+        "assignments": list(rows),
+        "manual_supported": settings.AI_MOCK or settings.AI_CONTRACT != "engine",
+    })
+
+
 PROPOSAL = "adjustments/<int:aid>/proposals/<int:pid>/"
 urlpatterns = [
     path("planning-summary/", planning_summary),
     path("schedule-options/", schedule_options),
     path("schedules/<int:sid>/versions/", versions),
+    path("schedules/<int:sid>/planning-history/", planning_history),
     path("schedules/<int:sid>/generate/", generate),
     path("schedules/<int:sid>/versions/<int:vid>/confirm/", confirm),
     path("my-schedule/", mine),

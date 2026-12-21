@@ -10,8 +10,8 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.utils import timezone
 from rest_framework.exceptions import APIException, ValidationError
 
-from .common import Conflict
-from .validators import validate_schedule
+from .common import Conflict, leave_date_window
+from .engine_adapter import from_engine_response, loopback_engine, to_engine_request
 from .models import (
     AssignmentChange,
     CompanyPolicy,
@@ -36,6 +36,11 @@ class BadResponse(APIException):
 class Offline(APIException):
     status_code = 503
     default_detail = "계산 서버에 연결할 수 없습니다."
+
+
+class UnsupportedOperation(BadResponse):
+    default_code = "ai_unsupported"
+    default_detail = "연결된 계산 서버가 이 계산 기능을 아직 지원하지 않습니다."
 
 
 class TimedOut(APIException):
@@ -152,6 +157,14 @@ def merge_history(automatic, manual, start, staff, shifts, contracts):
     return sorted(result, key=lambda r: (r["employee_id"], r["work_date"]))
 
 
+def confirmed_assignments(schedule, first_day, last_day):
+    return ShiftAssignment.objects.filter(
+        version__schedule__workplace_id=schedule.workplace_id,
+        version__status="confirmed",
+        work_date__range=(first_day, last_day),
+    ).exclude(version__schedule=schedule)
+
+
 def payload(schedule, revision, key, adj=None, proposal=None, manual=None):
     demo = settings.APP_MODE == "demo"
     if not demo:
@@ -194,18 +207,13 @@ def payload(schedule, revision, key, adj=None, proposal=None, manual=None):
     leave = LeaveRequest.objects.filter(
         employee__in=staff,
         status="approved",
-        start_at__date__lte=window[1],
-        end_at__date__gte=window[0],
+        **leave_date_window(*window),
     )
     base = adj.base_version if adj else None
     if base:
         manual = base.metrics.get("manual_history", [])
     baseline = ShiftAssignment.objects.filter(version=base)
-    history = ShiftAssignment.objects.filter(
-        version__schedule__workplace_id=w,
-        version__status="confirmed",
-        work_date__range=window,
-    ).exclude(version__schedule=schedule)
+    history = confirmed_assignments(schedule, *window)
     if history.filter(work_date__range=(start, end)).exists():
         raise Conflict("다른 확정표 기간과 겹칩니다.")
     rules = rows(
@@ -259,8 +267,7 @@ def payload(schedule, revision, key, adj=None, proposal=None, manual=None):
                     pk=adj.leave_request_id,
                     employee__in=staff,
                     status="pending",
-                    start_at__date__lte=end + timedelta(days=1),
-                    end_at__date__gte=start,
+                    **leave_date_window(start, end + timedelta(days=1)),
                 )
                 if not pending.exists():
                     raise Conflict("대기 중인 휴가를 다시 확인하세요.")
@@ -268,8 +275,7 @@ def payload(schedule, revision, key, adj=None, proposal=None, manual=None):
                 event["parameters"] = {"pending_ids": [adj.leave_request_id]}
             if not leave.filter(
                 pk=adj.leave_request_id,
-                start_at__date__lte=end + timedelta(days=1),
-                end_at__date__gte=start,
+                **leave_date_window(start, end + timedelta(days=1)),
             ).exists():
                 raise Conflict("이 기간에 해당하는 휴가가 필요합니다.")
             event["leave_request_id"] = adj.leave_request_id
@@ -364,211 +370,91 @@ ECHO = ("schema_version", "request_id", "workplace_id", "revision", "input_hash"
 SUCCESS = ("FEASIBLE", "OPTIMAL")
 
 
-def clock_minute(value):
-    """"09:00:00" -> 540"""
-    hour, minute = str(value).split(":")[:2]
-    return int(hour) * 60 + int(minute)
-
-
-def horizon_days(data):
-    first = date.fromisoformat(data["start_date"])
-    count = (date.fromisoformat(data["end_date"]) - first).days + 1
-    return [(first + timedelta(days=i)).isoformat() for i in range(count)]
-
-
-def engine_rules(data):
-    """승인·시연 하드 규칙을 엔진 rules 로 옮긴다. 같은 종류가 여럿이면 가장 엄격한 값을 쓴다."""
-    rules = {
-        "approved": bool(data["verified_rules"])
-        and all(r["status"] == "approved" for r in data["verified_rules"])
-    }
-    for rule in data["verified_rules"]:
-        if rule["priority"] != "hard":
-            continue
-        args, kind = rule["parameters"], rule["rule_type"]
-        if kind == "MIN_REST":
-            rules["min_rest_minutes"] = max(
-                rules.get("min_rest_minutes", 0), args["minutes"]
-            )
-        elif kind in ("MAX_CONSECUTIVE_DAYS", "DAILY_MAX", "WEEKLY_MAX"):
-            key, value = {
-                "MAX_CONSECUTIVE_DAYS": ("max_consecutive_days", args.get("days")),
-                "DAILY_MAX": ("max_daily_minutes", args.get("minutes")),
-                "WEEKLY_MAX": ("max_weekly_minutes", args.get("minutes")),
-            }[kind]
-            rules[key] = min(rules.get(key, value), value)
-        elif kind == "BREAK_MIN":
-            rules["break_tiers"] = [
-                {"work_minutes": work, "break_minutes": args[name]}
-                for work, name in ((240, "at_240_minutes"), (480, "at_480_minutes"))
-                if args.get(name)
-            ]
-    return rules
-
-
-def to_engine_request(data):
-    """웹 계산 스냅샷 -> 엔진 SolveRequest. 엔진은 근무표 생성(GENERATE)만 지원한다."""
-    if data["operation"] != "generate" or data["mode"] != "GENERATE":
-        raise Conflict("실제 엔진은 아직 근무표 생성만 지원합니다. 조건 조율은 모의 모드에서 확인하세요.")
-    if any(s["cross_midnight"] for s in data["shifts"]):
-        raise ValidationError("실제 엔진은 자정을 넘는 교대를 지원하지 않습니다.")
-    first, last = data["start_date"], data["end_date"]
-    codes = {s["id"]: s["code"] for s in data["shifts"]}
-    spans = {
-        s["id"]: (clock_minute(s["start_time"]), clock_minute(s["end_time"]))
-        for s in data["shifts"]
-    }
-    # 엔진 자격은 직원 1개·수요 1개다. 수요에 쓰이는 자격을 우선 고른다.
-    needed = {k for d in data["demands"] for k, n in d["skill_requirements"].items() if n}
-    caps = {}
-    for c in data["contracts"]:
-        if c["effective_from"] <= last and (c["effective_to"] or last) >= first:
-            caps[c["employee_id"]] = min(
-                caps.get(c["employee_id"], c["weekly_minutes"]), c["weekly_minutes"]
-            )
-    # 근무 불가·승인 휴가는 그날을 비우고, 교대 단위 불가는 그 교대 시간만 뺀다.
-    blocked_days, blocked_spans, preferred = set(), {}, {}
-    for u in data["unavailable"]:
-        key = (u["employee_id"], u["work_date"])
-        if u["request_type"] == "unavailable_shift" and u.get("shift_id"):
-            blocked_spans.setdefault(key, []).append(spans[u["shift_id"]])
-        else:
-            blocked_days.add(key)
-    for leave in data["approved_leave"]:
-        for day in horizon_days(data):
-            if leave["start_at"][:10] <= day <= leave["end_at"][:10]:
-                blocked_days.add((leave["employee_id"], day))
-    for p in data["preferences"]:
-        if p["request_type"] == "prefer_shift" and p.get("shift_id"):
-            preferred.setdefault((p["employee_id"], p["work_date"]), []).append(
-                codes[p["shift_id"]]
-            )
-    availability = []
-    for e in data["employees"]:
-        for day in horizon_days(data):
-            key = (e["id"], day)
-            if key in blocked_days:
-                continue
-            windows = [(0, 1440)]
-            for start, end in blocked_spans.get(key, []):
-                windows = [
-                    part
-                    for a, b in windows
-                    for part in ((a, min(b, start)), (max(a, end), b))
-                    if part[0] < part[1]
-                ]
-            if windows:
-                availability.append(
-                    {
-                        "emp_id": str(e["id"]),
-                        "date": day,
-                        "windows": [
-                            {"start_minute": a, "end_minute": b} for a, b in windows
-                        ],
-                        "preferred_shift_codes": preferred.get(key, []),
-                    }
-                )
-    return {
-        "mode": "GENERATE",
-        "law_version": {
-            "id": ",".join(str(l["id"]) for l in data["law_versions"]) or "none",
-            "confirmed": False,
-        },
-        "horizon": {"start_date": first, "end_date": last},
-        "rules": engine_rules(data),
-        "shifts": [
-            {
-                "code": s["code"],
-                "start_minute": spans[s["id"]][0],
-                "end_minute": spans[s["id"]][1],
-                "break_minutes": s["break_minutes"],
-            }
-            for s in data["shifts"]
-        ],
-        "employees": [
-            {
-                "emp_id": str(e["id"]),
-                "role": next((k for k in e["skill_codes"] if k in needed), "STAFF"),
-                "max_weekly_minutes": caps.get(e["id"], 0),
-            }
-            for e in data["employees"]
-        ],
-        "demands": [
-            {
-                "date": d["work_date"],
-                "shift_code": codes[d["shift_id"]],
-                "required_count": d["target_staff"],
-                "required_role": min(
-                    (k for k, n in d["skill_requirements"].items() if n), default=""
-                ),
-            }
-            for d in data["demands"]
-        ],
-        "availability": availability,
-        "fixed_assignments": [
-            {
-                "date": a["work_date"],
-                "emp_id": str(a["employee_id"]),
-                "shift_code": codes[a["shift_id"]],
-                "is_locked": True,
-            }
-            for a in data["fixed_assignments"]
-        ],
-        "time_limit_seconds": data["time_limit_seconds"],
-    }
-
-
-def from_engine_response(data, raw):
-    """엔진 SolveResponse -> 웹 계산 결과. 성공 배정은 Django 검증기로 다시 확인한다."""
-    if (
-        not isinstance(raw, dict)
-        or raw.get("status") not in (*SUCCESS, "UNKNOWN", "INFEASIBLE")
-        or not isinstance(raw.get("assignments"), list)
-    ):
-        raise BadResponse()
-    shift_ids = {s["code"]: s["id"] for s in data["shifts"]}
-    staff = {str(e["id"]): e["id"] for e in data["employees"]}
-    try:
-        assignments = [
-            dict(
-                employee_id=staff[a["emp_id"]],
-                work_date=a["date"],
-                shift_id=shift_ids[a["shift_code"]],
-            )
-            for a in raw["assignments"]
-        ]
-        conflicts = [c["message"] for c in raw.get("conflicts", [])]
-    except (KeyError, TypeError) as error:
-        raise BadResponse() from error
-    status = raw["status"]
-    validation = {"pass": False}
-    if status in SUCCESS:
-        assignments.sort(key=lambda a: (a["employee_id"], a["work_date"]))
-        check = validate_schedule(data, assignments)
-        if not check["passed"]:
-            raise BadResponse(
-                "독립 검증 실패 · "
-                + ", ".join(str(v["code"]) for v in check["violations"][:4])
-            )
-        validation = {"pass": True, "violations": []}
-    else:
-        assignments = []
+def mock_response(data):
+    """계산기는 없다. 최초 실패와 v4 가상 기준표 재생만 지원한다."""
     result = {k: data[k] for k in ECHO}
     result.update(
-        mock=False,
-        solver_run=True,
-        status=status,
-        assignments=assignments,
-        conflicts=conflicts,
-        validation=validation,
+        mock=True,
+        solver_run=False,
+        status="INFEASIBLE",
+        assignments=[],
+        conflicts=["시연용 가상 충돌입니다. 실제 불가능 판정이 아닙니다."],
+        validation={"pass": False},
         proposals=[],
-        engine=dict(
-            demo_only=raw.get("demo_only"),
-            objective=raw.get("objective"),
-            shortages=raw.get("shortages", []),
-            solve_time_ms=raw.get("solve_time_ms"),
-        ),
     )
+    if data["operation"] == "generate":
+        return result
+    seed = ScheduleVersion.objects.filter(
+        schedule_id=data["schedule_id"],
+        solver_status="NOT_RUN",
+        input_snapshot__data_origin="synthetic",
+    ).first()
+    if not seed:
+        raise Conflict("v4 가상 원안이 없어 모의 계산을 진행할 수 없습니다.")
+    rows_seed = assignment_rows(seed.shiftassignment_set.all())
+    event = data["event"]
+    if event["type"] != "initial":
+        # 입력 사례와 일치하는 기존 합성 교환만 재생한다. 새 배정을 탐색하지 않는다.
+        if event["type"] == "leave":
+            leave = next(
+                l
+                for l in data["approved_leave"]
+                if l["id"] == event["leave_request_id"]
+            )
+            employee_id, day = leave["employee_id"], leave["start_at"][:10]
+        elif event["type"] == "absence":
+            employee_id, day = (
+                event["parameters"]["employee_id"],
+                event["parameters"]["work_date"],
+            )
+        else:
+            raise Conflict("모의 재생은 최초 실패, 결근 또는 휴가만 지원합니다.")
+        source = AssignmentChange.objects.filter(
+            proposal__request__base_version=seed,
+            proposal__solver_status="NOT_RUN",
+            employee_id=employee_id,
+            work_date=day,
+            new_shift_id=None,
+        ).first()
+        if not source or data["baseline"] != rows_seed:
+            raise Conflict(
+                "동일한 v4 교환 예시가 없습니다. 실제 계산 서버가 필요합니다."
+            )
+        indexed = {(r["employee_id"], r["work_date"]): r for r in rows_seed}
+        for change in source.proposal.assignmentchange_set.all():
+            key = change.employee_id, change.work_date.isoformat()
+            if indexed.get(key, {}).get("shift_id") != change.old_shift_id:
+                raise Conflict("예시 교환 전 배정이 다릅니다.")
+            if change.new_shift_id is None:
+                del indexed[key]
+            else:
+                indexed[key] = dict(
+                    employee_id=key[0], work_date=key[1], shift_id=change.new_shift_id
+                )
+        rows_seed = list(indexed.values())
+    result.update(status="FEASIBLE", conflicts=[], validation={"pass": True})
+    if data["operation"] == "finalize":
+        result.update(
+            assignments=rows_seed, relax_preference_ids=data["relax_preference_ids"]
+        )
+    elif event["type"] != "initial":
+        result["proposals"] = [
+            dict(
+                assignments=rows_seed,
+                relax_preference_ids=[],
+                explanation="v4 가상 교환안 재생 · 실제 최적화 결과가 아닙니다.",
+            )
+        ]
+    else:
+        options = [p for p in data["preferences"] if p["relaxable"]][:2]
+        result["proposals"] = [
+            dict(
+                assignments=rows_seed,
+                relax_preference_ids=[p["id"]],
+                explanation=f"모의 비교 · 선호 요청 #{p['id']} 제외, 합성 기준표 재생",
+            )
+            for p in options
+        ]
     return result
 
 
@@ -583,30 +469,43 @@ def valid_check(check):
 
 
 def solve(data):
-    # 모의 모드 폐기: 항상 계산 서버 호출
-    if not settings.AI_SERVER_URL or not settings.AI_INTERNAL_TOKEN:
-        raise Offline()
-    # draft: 웹 계약 초안 그대로 전송, engine: 팀장 FastAPI 엔진(engine/api/schemas.py) 형식으로 변환
-    engine = settings.AI_CONTRACT == "engine"
-    body = to_engine_request(data) if engine else data
-    try:
-        response = requests.post(
-            settings.AI_SERVER_URL.rstrip("/") + "/internal/v1/solve",
-            json=body,
-            headers={"Authorization": "Bearer " + settings.AI_INTERNAL_TOKEN},
-            timeout=(3, 45),
-            allow_redirects=False,
-        )
-        if response.status_code != 200:
-            raise BadResponse(f"계산 서버가 요청을 처리하지 못했습니다 ({response.status_code}).")
-        raw = response.json()
-    except requests.Timeout as error:
-        raise TimedOut() from error
-    except ValueError as error:
-        raise BadResponse() from error
-    except requests.RequestException as error:
-        raise Offline() from error
-    result = from_engine_response(data, raw) if engine else raw
+    if settings.AI_MOCK:
+        result = mock_response(data)
+    else:
+        engine = settings.AI_CONTRACT == "engine"
+        if not settings.AI_SERVER_URL or (not engine and not settings.AI_INTERNAL_TOKEN):
+            raise Offline()
+        if engine and not loopback_engine(settings.AI_SERVER_URL):
+            raise Offline("팀장 엔진은 동일 장비의 루프백 주소에서 실행하세요.")
+        body = to_engine_request(data) if engine else data
+        url = settings.AI_SERVER_URL.rstrip("/") + "/internal/v1/solve"
+        try:
+            if engine:
+                # 루프백 전용 엔진 요청이 시스템 HTTP 프록시를 거치지 않도록 한다.
+                with requests.Session() as session:
+                    session.trust_env = False
+                    response = session.post(url, json=body, timeout=(3, 45), allow_redirects=False)
+            else:
+                response = requests.post(
+                    url, json=body,
+                    headers={"Authorization": "Bearer " + settings.AI_INTERNAL_TOKEN},
+                    timeout=(3, 45), allow_redirects=False,
+                )
+            if response.status_code == 501:
+                raise UnsupportedOperation()
+            if response.status_code != 200:
+                raise BadResponse()
+            result = response.json()
+            if engine:
+                result = from_engine_response(data, result, ECHO)
+            elif isinstance(result, dict):
+                result.pop("solver_contract", None)
+        except requests.Timeout as error:
+            raise TimedOut() from error
+        except (ValueError, KeyError, TypeError) as error:
+            raise BadResponse() from error
+        except requests.RequestException as error:
+            raise Offline() from error
     if (
         not isinstance(result, dict)
         or any(

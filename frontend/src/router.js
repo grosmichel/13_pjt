@@ -1,6 +1,8 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useStore } from './store'
 import Access from './views/Access.vue'
+import Account from './views/Account.vue'
+import JoinWorkplace from './views/JoinWorkplace.vue'
 import Workplaces from './views/Workplaces.vue'
 import Dashboard from './views/Dashboard.vue'
 import Records from './views/Records.vue'
@@ -9,10 +11,13 @@ import Leaves from './views/Leaves.vue'
 import Adjustments from './views/Adjustments.vue'
 import Community from './views/Community.vue'
 import Datasets from './views/Datasets.vue'
+import DataManagement from './views/DataManagement.vue'
 
 const pages = [
   ['/login', '로그인', Access, 'public'],
   ['/signup', '회원가입', Access, 'public'],
+  ['/account', '계정 설정', Account, 'global'],
+  ['/join', '사업장 초대', JoinWorkplace, 'entry'],
   ['/workplaces', '사업장 선택', Workplaces, 'global'],
   ['/dashboard', '대시보드', Dashboard],
   ['/schedules', '근무표', Schedules, 'manager'],
@@ -30,6 +35,7 @@ const pages = [
   ['/my-consents', '변경 동의', Adjustments, 'employee'],
   ['/policies', '법령 및 규정', Records],
   ['/datasets', '근무 사례 추천', Datasets, 'global'],
+  ['/data-management', '사업장 데이터', DataManagement, 'manager'],
   ['/datasets/scenarios/:id', '사례 상세', Datasets, 'global'],
   ['/community', '커뮤니티', Community, 'global'],
   ['/community/create', '게시글 작성', Community, 'global'],
@@ -47,7 +53,8 @@ router.beforeEach((to) => {
   const s = useStore(),
     role = to.meta.role
   document.title = to.meta.title + ' · Shift Planner'
-  if (role === 'public') return s.user ? '/workplaces' : true
+  if (role === 'entry') return true
+  if (role === 'public') return s.user ? (to.query.next === 'join' ? '/join' : '/workplaces') : true
   if (!s.user) return '/login'
   if (role === 'global') return true
   if (!s.workplace) return '/workplaces'

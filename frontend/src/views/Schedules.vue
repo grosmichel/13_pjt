@@ -2,7 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useWork } from '../work'
-import { api } from '../api'
+import { api, explain } from '../api'
 import Feedback from '../components/Feedback.vue'
 import State from '../components/State.vue'
 import ScheduleGrid from '../components/ScheduleGrid.vue'
@@ -22,6 +22,7 @@ const dates = ref({}),
 const schedule = computed(() => schedules.value.find((s) => s.id === id))
 const v = computed(() => versions.value.find((item) => item.id === selected.value))
 const history = ref([]),
+  historyPreview = ref(null),
   compare = ref(null),
   demands = ref([])
 const staffing = computed(() => {
@@ -77,7 +78,12 @@ async function load() {
     schedules.value = await rows('schedules/')
     if (id) {
       if (!schedule.value) throw Error('근무표를 찾을 수 없습니다.')
-      versions.value = await rows('schedules/' + id + '/versions/')
+      const [items, previous] = await Promise.all([
+        rows('schedules/' + id + '/versions/'),
+        api.get(base + 'schedules/' + id + '/planning-history/'),
+      ])
+      versions.value = items
+      historyPreview.value = previous.data
       selected.value =
         versions.value.find((item) => item.id === Number(route.query.version))?.id ??
         versions.value[0]?.id
@@ -103,11 +109,23 @@ async function load() {
     }
   }
 }
+const initialFailure = ref(window.history.state?.generationError || '')
 onMounted(() => run(load))
 function create() {
   run(async () => {
     const s = await write('schedules/', dates.value)
-    await router.push('/schedules/' + s.id)
+    let result
+    let generationError = ''
+    try {
+      result = await write('schedules/' + s.id + '/generate/', {}, 'post', true)
+    } catch (cause) {
+      generationError = explain(cause)
+    }
+    await router.push({
+      path: '/schedules/' + s.id,
+      query: result ? { version: result.id } : {},
+      state: { generationError },
+    })
   })
 }
 function removeDraft() {
@@ -119,8 +137,22 @@ function removeDraft() {
 }
 function calculate(publish) {
   if (publish && !confirm('이 버전을 확정할까요? 확정 후 변경에는 새 조율이 필요합니다.')) return
+  initialFailure.value = ''
   run(
     async () => {
+      if (!publish) {
+        const days = new Set(historyPreview.value?.assignments.map((row) =>
+          row.employee_id + ':' + row.work_date,
+        ))
+        for (const row of history.value) {
+          const key = row.employee_id + ':' + row.work_date
+          if (!row.employee_id || !row.shift_id || !row.work_date ||
+              row.work_date < historyPreview.value.start_date || row.work_date > historyPreview.value.end_date)
+            throw Error('직원, 교대, 근무일을 입력하세요. 근무일은 시작 전 7일 안이어야 합니다.')
+          if (days.has(key)) throw Error('같은 직원과 날짜의 이력이 이미 등록되어 있습니다.')
+          days.add(key)
+        }
+      }
       const result = await write(
         'schedules/' +
           id +
@@ -152,28 +184,28 @@ function calculate(publish) {
       </router-link>
     </template>
     <template v-else-if="store.manager">
-      <details class="card" :open="!id">
-        <summary>계산 전 점검 · 사업장 전체</summary>
-        <div class="row">
-          <span class="badge" v-for="(n, k) in checks" :key="k">{{ k }} {{ n }}</span>
-        </div>
-        <p class="muted">
-          선택 기간의 계약 및 수요 등록 여부를 확인하세요. 미검증 법령과 실험용 규칙은 운영 확정에
-          사용할 수 없습니다.
-        </p>
-      </details>
       <form class="card stack" v-if="!id" @submit.prevent="create">
-        <h2>근무 기간 등록</h2>
-        <p>기존 근무표와 겹치지 않게 기간을 등록한 뒤 상세 화면에서 계산을 요청하세요.</p>
+        <h2>생성할 근무 기간</h2>
+        <p v-if="store.user.mock" class="warn">이 사업장에서는 가상 충돌과 조율을 시연합니다.</p>
+        <p v-else>기간을 선택하면 AI가 등록된 직원의 계약과 근무 가능 조건을 확인해 자동으로 배정합니다.</p>
         <div class="row">
           <label>시작일<input type="date" required v-model="dates.start_date" /></label>
           <label
             >종료일<input type="date" required v-model="dates.end_date" :min="dates.start_date"
           /></label>
-          <button :disabled="busy">등록하고 상세 보기</button>
+          <button :disabled="busy">{{ busy ? '처리 중…' : store.user.mock ? '모의 근무표 생성' : '근무표 생성' }}</button>
         </div>
       </form>
+      <details v-if="!id" class="card">
+        <summary>계산에 사용되는 등록 현황</summary>
+        <div class="row">
+          <span class="badge" v-for="(n, k) in checks" :key="k">{{ k }} {{ n }}</span>
+        </div>
+      </details>
       <article class="card stack" v-if="schedule">
+        <p v-if="initialFailure && !busy" class="warn" role="status">
+          기간을 저장했습니다. {{ initialFailure }} 설정을 확인한 뒤 이 화면에서 다시 계산하세요.
+        </p>
         <div class="row">
           <h2>{{ schedule.start_date }} ~ {{ schedule.end_date }}</h2>
           <State :value="schedule.status" />
@@ -193,37 +225,36 @@ function calculate(publish) {
             {{ store.user.mock ? '모의 계산 요청' : '새 버전 계산' }}
           </button>
         </div>
-        <details v-if="!versions.some((item) => item.status === 'confirmed')">
-          <summary>시작 전 7일 근무 이력 입력 · {{ history.length }}건</summary>
-          <p class="muted">
-            등록 교대와 일치하는 근무만 입력하세요. 다른 확정표와 겹치는 이력은 중복 등록할 수
-            없습니다. 이 화면에서 계산하는 버전에만 적용됩니다.
-          </p>
-          <div class="row" v-for="(h, i) in history" :key="i">
-            <select aria-label="이력 직원" v-model="h.employee_id">
-              <option v-for="e in people.filter((x) => x.is_active)" :key="e.id" :value="e.id">
-                {{ e.name }}
-              </option>
-            </select>
-            <input aria-label="이력 근무일" type="date" v-model="h.work_date" />
-            <select aria-label="이력 교대" v-model="h.shift_id">
-              <option v-for="s in shifts" :key="s.id" :value="s.id">{{ s.code }}</option>
-            </select>
-            <button class="secondary" @click="history.splice(i, 1)">제외</button>
-          </div>
-          <button
-            class="secondary"
-            :disabled="busy || !people.length || !shifts.length"
-            @click="
-              history.push({
-                employee_id: people.find((e) => e.is_active)?.id,
-                shift_id: shifts[0].id,
-                work_date: '',
-              })
-            "
-          >
-            이력 추가
-          </button>
+        <ol v-if="!busy" class="row schedule-steps" aria-label="선택한 근무표 버전의 진행 상태">
+          <li>기간 등록 · 완료</li>
+          <li>계산 · {{ !v || v.solver_status === 'NOT_RUN' ? '시작 전' : v.solver_status === 'INFEASIBLE' ? '충돌' : v.solver_status === 'UNKNOWN' ? '재시도 가능' : '결과 수신' }}</li>
+          <li v-if="v?.solver_status === 'INFEASIBLE'">조건 조율 · 대안 확인</li>
+          <li v-else-if="v?.status === 'invalidated'">입력 변경 · 재검증 필요</li>
+          <li v-else>확정 · {{ v?.status === 'confirmed' ? '완료' : v?.finalizable ? '관리자 선택 대기' : v?.mock && v.solver_status !== 'NOT_RUN' ? '모의 결과 확정 불가' : '대기' }}</li>
+        </ol>
+        <details v-if="historyPreview && !versions.some((item) => item.status === 'confirmed')">
+          <summary>이전 근무 이력 · 확정표 {{ historyPreview.assignments.length }}건<span v-if="history.length"> · 직접 입력 {{ history.length }}건</span></summary>
+          <p class="muted">{{ historyPreview.start_date }} ~ {{ historyPreview.end_date }}</p>
+          <template v-if="historyPreview.manual_supported">
+            <p class="muted">기존 확정표의 배정은 자동으로 가져옵니다. 이전 7일에 빠진 근무가 있을 때만 추가하세요.</p>
+            <div class="row" v-for="(h, i) in history" :key="i">
+              <select aria-label="이력 직원" v-model="h.employee_id">
+                <option :value="null" disabled>직원 선택</option>
+                <option v-for="e in people.filter((x) => x.is_active)" :key="e.id" :value="e.id">{{ e.name }}</option>
+              </select>
+              <input aria-label="이력 근무일" type="date" v-model="h.work_date" :min="historyPreview.start_date" :max="historyPreview.end_date" />
+              <select aria-label="이력 교대" v-model="h.shift_id">
+                <option :value="null" disabled>교대 선택</option>
+                <option v-for="s in shifts" :key="s.id" :value="s.id">{{ s.code }}</option>
+              </select>
+              <button class="secondary" @click="history.splice(i, 1)">제외</button>
+            </div>
+            <button class="secondary" :disabled="busy || !people.some((e) => e.is_active) || !shifts.length"
+              @click="history.push({ employee_id: null, shift_id: null, work_date: '' })">
+              누락 이력 추가
+            </button>
+          </template>
+          <p v-else class="muted">현재 연결된 엔진은 선택 기간 안의 배정을 계산합니다. 이전 근무 이력이 필요한 계산은 지원 범위 확인이 필요합니다.</p>
         </details>
         <div class="row" v-if="v">
           <select v-model="selected" aria-label="근무표 버전">
@@ -270,6 +301,9 @@ function calculate(publish) {
         </div>
         <p v-else-if="!busy" class="muted">계산된 버전이 없습니다.</p>
         <template v-if="v">
+          <p v-if="v.metrics.solver_contract === 'engine'" class="warn">
+            팀장 엔진에서 생성한 실험용 초안입니다. 배정을 검토할 수 있으며 확정은 제한됩니다.
+          </p>
           <p v-if="v.solver_status === 'UNKNOWN'" class="warn">
             제한 시간 내 판정하지 못했습니다. 조건을 확인하고 다시 계산하세요.
           </p>

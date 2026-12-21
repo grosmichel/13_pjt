@@ -292,6 +292,13 @@ function respond(c, decision) {
           <button class="secondary push" :disabled="busy" @click="run(load)">동의 현황 갱신</button>
         </div>
         <p>{{ selected.user_request }}</p>
+        <ol class="row schedule-steps" aria-label="조건 조율 진행 상태">
+          <li>조율 요청 · 등록 완료</li>
+          <li>대안 계산 · {{ selected.proposals.length ? '결과 수신' : '대기' }}</li>
+          <li v-if="selected.status === 'proposed'">관리자 선택 대기</li>
+          <li v-else-if="selected.status === 'selected'">직원 동의 및 재계산</li>
+          <li v-else><State :value="selected.status" /></li>
+        </ol>
         <p v-if="selected.event_type === 'absence'">
           {{ employee(selected.event_parameters.employee_id) }} ·
           {{ selected.event_parameters.work_date }}
