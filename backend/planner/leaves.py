@@ -334,10 +334,10 @@ def replay(request, wid, key):
 
 def simulate_pending(leave, key):
     """승인으로 기록하지 않고 두 가정의 배정 가능성만 계산한다."""
-    if settings.AI_MOCK:
+    if settings.AI_CONTRACT == "engine":
         return {
             "status": "NOT_RUN",
-            "reason": "모의 환경에서는 대체 배정을 계산하지 않습니다.",
+            "reason": "계산 엔진이 아직 휴가 검사(LEAVE_CHECK)를 지원하지 않습니다.",
         }
     from .solver import checked, verify_analysis_draft
     from .solver_payload import SUCCESS, assignment_rows, digest, payload, solve

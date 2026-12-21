@@ -223,12 +223,9 @@ def test_unknown_is_not_infeasible(scenario):
     c.post("adjustments", 409, event_type="initial", base_version_id=v["id"])
 
 
-def test_mock_and_law_block(scenario, settings):
+def test_production_blocks_calculation(scenario, settings):
+    # 모의 모드 폐기로 모의 결과 확정 불가 검사는 제거했다. 운영 모드 차단만 확인한다.
     c = scenario
-    settings.AI_MOCK = True
-    v = c.post(c.generate)
-    assert v["mock"] and not v["finalizable"] and not v["assignments"]
-    c.post(f"schedules/{c.s.id}/versions/{v['id']}/confirm", 409)
     settings.APP_MODE = "production"
     c.post(c.generate, 409, key="prod")
 
