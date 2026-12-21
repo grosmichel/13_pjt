@@ -1,12 +1,12 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import Feedback from '../components/Feedback.vue'
 import State from '../components/State.vue'
 import { useWork } from '../work'
 import { titles, fields } from '../records'
-import { list } from '../api'
-const { store, busy, error, note, run, write, rows } = useWork()
+import { api, list } from '../api'
+const { store, busy, error, note, run, write, rows, base } = useWork()
 const route = useRoute()
 const tabs = {
   '/employees': ['employees', 'memberships', 'contracts'],
@@ -23,6 +23,10 @@ const form = ref(null),
   editing = ref(null),
   query = ref('')
 const through = ref('')
+const invite = ref(null)
+const employeePage = ref(1), employeeCount = ref(0), moreEmployees = ref(false)
+const activeFilter = ref(''), employeeOrder = ref('pk'), appliedQuery = ref('')
+onBeforeRouteLeave(() => !store.user || !form.value || confirm('편집 중인 내용을 닫을까요?'))
 const path = computed(() =>
   tab.value === 'contracts' ? 'employees/' + employee.value + '/contracts/' : tab.value + '/',
 )
@@ -37,7 +41,7 @@ const columns = computed(() =>
   fields[tab.value].filter(([key]) => key !== 'employee_id' || store.manager),
 )
 const filtered = computed(() =>
-  records.value.filter((item) =>
+  tab.value === 'employees' ? records.value : records.value.filter((item) =>
     JSON.stringify(item).toLowerCase().includes(query.value.trim().toLowerCase()),
   ),
 )
@@ -60,15 +64,40 @@ async function load() {
     employee.value ??= choices.value.employees[0]?.id
     if (!employee.value) return
   }
-  records.value =
-    tab.value === 'law-versions' ? await list('law-versions/') : await rows(path.value)
+  if (tab.value === 'employees') await loadEmployees(1)
+  else records.value = tab.value === 'law-versions' ? await list('law-versions/') : await rows(path.value)
+}
+async function loadEmployees(page) {
+  const params = { page, q: appliedQuery.value, ordering: employeeOrder.value }
+  if (activeFilter.value !== '') params.is_active = activeFilter.value
+  const { data } = await api.get(base + path.value, { params })
+  employeePage.value = page
+  employeeCount.value = data.count
+  moreEmployees.value = !!data.next
+  records.value = data.results
+}
+function searchEmployees() {
+  appliedQuery.value = query.value.trim()
+  run(() => loadEmployees(1))
 }
 function change(key) {
   if (busy.value) return
+  if (form.value && !confirm('편집 중인 내용을 닫을까요?')) return
   tab.value = key
-  query.value = ''
+  query.value = appliedQuery.value = ''
+  activeFilter.value = ''
   form.value = null
+  invite.value = null
   run(load)
+}
+function sendInvite() {
+  run(async () => {
+    await api.post(base + 'invitations/', {
+      employee_id: invite.value.id,
+      email: invite.value.email,
+    })
+    invite.value = null
+  }, '직원 초대 이메일을 보냈습니다.')
 }
 onMounted(() => run(load))
 function start(item) {
@@ -234,8 +263,9 @@ function display(value, type) {
     </form>
     <div class="stack card">
       <div class="row">
-        <h2>{{ titles[tab] }} · {{ filtered.length }}</h2>
+        <h2>{{ titles[tab] }} · {{ tab === 'employees' ? employeeCount : filtered.length }}</h2>
         <input
+          v-if="tab !== 'employees'"
           type="search"
           v-model="query"
           aria-label="목록에서 검색"
@@ -246,6 +276,24 @@ function display(value, type) {
           + {{ titles[tab] }} 등록
         </button>
       </div>
+      <form v-if="tab === 'employees'" class="row" @submit.prevent="searchEmployees">
+        <label>이름 또는 사번<input type="search" v-model="query" maxlength="50" :disabled="busy" /></label>
+        <label>활성 상태<select v-model="activeFilter" :disabled="busy">
+          <option value="">전체</option><option value="true">활성</option><option value="false">비활성</option>
+        </select></label>
+        <label>정렬<select v-model="employeeOrder" :disabled="busy">
+          <option value="pk">등록 번호순</option><option value="name">이름순</option><option value="employee_code">사번순</option>
+        </select></label>
+        <button class="secondary" :disabled="busy">직원 검색</button>
+      </form>
+      <form v-if="invite" class="stack" @submit.prevent="sendInvite">
+        <h3>{{ invite.name }} 직원 초대</h3>
+        <label>초대받을 이메일<input v-model.trim="invite.email" type="email" maxlength="254" required /></label>
+        <div class="row">
+          <button :disabled="busy">초대 이메일 보내기</button>
+          <button type="button" class="secondary" :disabled="busy" @click="invite = null">초대 취소</button>
+        </div>
+      </form>
       <p v-if="!filtered.length && !busy" class="muted">
         표시할 {{ titles[tab] }} 내역이 없습니다.
       </p>
@@ -293,6 +341,12 @@ function display(value, type) {
               <td v-if="mutable">
                 <button class="secondary" :disabled="busy || !!form" @click="start(r)">수정</button>
                 <button
+                  v-if="tab === 'employees' && r.is_active && !r.membership_id"
+                  class="secondary"
+                  :disabled="busy || !!form || !!invite"
+                  @click="invite = { id: r.id, name: r.name, email: '' }"
+                >이메일 초대</button>
+                <button
                   class="danger"
                   v-if="tab !== 'contracts' && r.is_active !== false"
                   :disabled="busy || !!form"
@@ -304,6 +358,11 @@ function display(value, type) {
             </tr>
           </tbody>
         </table>
+      </div>
+      <div v-if="tab === 'employees' && (employeePage > 1 || moreEmployees)" class="row">
+        <button class="secondary" :disabled="busy || employeePage === 1" @click="run(() => loadEmployees(employeePage - 1))">이전</button>
+        <span>{{ employeePage }}쪽</span>
+        <button class="secondary" :disabled="busy || !moreEmployees" @click="run(() => loadEmployees(employeePage + 1))">다음</button>
       </div>
     </div>
   </div>

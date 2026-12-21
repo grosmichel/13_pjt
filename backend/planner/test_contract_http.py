@@ -6,7 +6,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
 
-from .solver_payload import digest, solve
+import pytest
+
+from .solver_payload import UnsupportedOperation, digest, solve
 
 
 def test_internal_contract_over_http(settings, monkeypatch):
@@ -21,6 +23,8 @@ def test_internal_contract_over_http(settings, monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
 
     class Handler(BaseHTTPRequestHandler):
+        response_status = 200
+
         def log_message(self, *args):
             pass
 
@@ -36,7 +40,7 @@ def test_internal_contract_over_http(settings, monkeypatch):
             response = dict(
                 example, mock=False, solver_run=True, status="UNKNOWN", conflicts=[]
             )
-            self.send_response(200)
+            self.send_response(self.response_status)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps(response).encode())
@@ -47,6 +51,9 @@ def test_internal_contract_over_http(settings, monkeypatch):
         worker.start()
         try:
             assert solve(data)["status"] == "UNKNOWN"
+            Handler.response_status = 501
+            with pytest.raises(UnsupportedOperation):
+                solve(data)
         finally:
             server.shutdown()
             worker.join()

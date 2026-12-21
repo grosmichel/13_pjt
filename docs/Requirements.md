@@ -1,5 +1,20 @@
 # 공식 요구사항과 구현 대조
 
+## 최신 검수의 코드·데이터 추적
+
+| 공식 ID | 담당 | 화면·API·DB | 재검증과 남은 범위 |
+|---|---|---|---|
+| F1301 | 박채욱 | `Datasets.vue`, `datasets/recommendations/`, dataset·source_scenario | 기존 거리 추천 유지. 추천 결과의 데이터 출처를 화면에 표시 |
+| F1302 | 공동 | `Schedules.vue`, `solver_payload.py`, 버전 및 법령 스냅샷 | 독립 엔진 합성 생성 확인. 성공 웹 연계, 국가법령정보 API와 GMS 실증 대기 |
+| F1303 | 박채욱 | `Community.vue`, `posts/`, post·comment | 글·댓글 CRUD 및 작성자 권한 검증. 범위는 기존 인증 사용자 커뮤니티 |
+| F1304 | 박채욱 | `accounts.py`, `data_management.py`, 계정·사업장 API, users·employee | 세션·소속·변경 번호·검증 상태 코드 회귀. 외부 서버 계약 대기 |
+| F1305 | 공동 | 배포 선택 | 미실시 |
+| NF1301 | 공동 | GitLab 산출물 | 팀장 Git 정보 확인. 웹 루트 Git 정보·강사 권한·MR 증빙 미확인 |
+| NF1302 | 공동 | `settings.py`, `.env.example` | 로컬 키 보관과 세션 변경 검사. 프록시·실 HTTPS 검증 대기 |
+| NF1303 | 공동 | `import_v4_data`, 26개 업무 테이블 및 CMS 추천 | 격리 DB에서 4,616행 검증. 실제 사례의 공식 인정과 제출 경로 확정 필요 |
+| NF1304 | 박채욱 | `router.js`의 26개 경로, 계정 설정·사업장 데이터·초대 수락 포함 | Vue 빌드와 Chrome 회귀. 실제 단말 및 보조 기술 미검증 |
+| AI 소개자료 | 박종현 | 독립 FastAPI, GMS 구성, `contracts/` | 합성 CP-SAT 계산 확인. 관통 모듈 재사용·프롬프트 비교 및 서비스 실행 증빙 대기 |
+
 2026년 12월 21일 웹 보완본 기준. 자율 주제에도 공식 필수 번호와 평가 기준을 유지했다. 아래의 검증은 이 소스 범위에 한정한다.
 
 | 번호 | 구분 | 상태와 확인 근거 | 남은 일 |

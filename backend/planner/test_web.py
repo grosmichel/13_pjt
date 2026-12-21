@@ -3,7 +3,7 @@ from datetime import date
 from unittest.mock import Mock
 import pytest
 from rest_framework.test import APIClient
-from .models import User, Dataset, SourceScenario, Comment, LawVersion
+from .models import User, Dataset, SourceScenario, Comment, LawVersion, Membership
 from .laws import refresh
 from .common import Conflict
 
@@ -44,6 +44,42 @@ def test_browser_auth():
     send("auth/login", dict(user, password="wrong"), 400)
     send("auth/login", user, 200)
     assert c.get(root + "workplaces/").data["count"] == 1
+
+
+def test_account_settings_keep_membership_and_rotate_sessions():
+    password = secrets.token_urlsafe(18)
+    replacement = secrets.token_urlsafe(18)
+    user = User.objects.create_user(username="profile", password=password)
+    c, second = APIClient(), APIClient()
+    for client in (c, second):
+        assert client.login(username=user.username, password=password)
+    site = c.post(root + "workplaces/", dict(
+        name="사업장", industry="IT", work_system="교대", headcount=3
+    ), format="json")
+    assert site.status_code == 201
+    updated = c.patch(root + "auth/me/", {
+        "email": "new@example.invalid", "is_staff": True, "username": "other"
+    }, format="json")
+    assert updated.status_code == 200 and updated.data["username"] == "profile"
+    user.refresh_from_db()
+    assert user.email == "new@example.invalid" and not user.is_staff
+    url = root + "auth/password/"
+    assert c.post(url, {
+        "current_password": password, "password": "12345678", "password_confirm": "12345678"
+    }, format="json").status_code == 400
+    assert c.post(url, {
+        "current_password": password, "password": replacement, "password_confirm": replacement
+    }, format="json").status_code == 204
+    assert c.get(root + "auth/me/").status_code == 200
+    assert second.get(root + "auth/me/").status_code == 403
+    deactivate = root + "auth/deactivate/"
+    assert c.post(deactivate, {"current_password": replacement}, format="json").status_code == 409
+    Membership.objects.filter(user=user).update(role="employee")
+    assert c.post(deactivate, {"current_password": password}, format="json").status_code == 400
+    assert c.post(deactivate, {"current_password": replacement}, format="json").status_code == 204
+    assert c.get(root + "auth/me/").status_code == 403
+    assert not c.login(username=user.username, password=replacement)
+    assert Membership.objects.filter(user=user).count() == 1
 
 
 def test_community():

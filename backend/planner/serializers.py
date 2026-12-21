@@ -46,9 +46,18 @@ class MembershipSerializer(ScopedSerializer):
         validators = []
 
     def validate(self, data):
+        if self.instance and self.instance.user_id != self.current(data, "user_id"):
+            raise ValidationError("소속의 사용자 변경은 불가능합니다.")
+        if not self.instance or self.current(data, "is_active"):
+            # 소속 생성·활성화와 계정 비활성화가 같은 사용자를 동시에 변경하지 않는다.
+            user = get_object_or_404(
+                m.User.objects.select_for_update(),
+                pk=self.current(data, "user_id"),
+                is_active=True,
+            )
+            if not self.instance and user.is_employee_account():
+                raise ValidationError("직원 계정에는 이메일 초대를 보내세요.")
         if self.instance:
-            if self.instance.user_id != self.current(data, "user_id"):
-                raise ValidationError("소속의 사용자 변경은 불가능합니다.")
             losing_role = self.current(data, "role") != "manager" or not self.current(
                 data, "is_active"
             )
@@ -66,7 +75,6 @@ class MembershipSerializer(ScopedSerializer):
             ):
                 raise ValidationError("활성 관리자가 한 명 이상 필요합니다.")
         else:
-            get_object_or_404(m.User, pk=data["user_id"], is_active=True)
             if m.Membership.objects.filter(
                 workplace=self.workplace, user_id=data["user_id"]
             ).exists():

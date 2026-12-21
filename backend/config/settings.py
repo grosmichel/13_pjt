@@ -21,6 +21,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 # SECURITY WARNING: keep the secret key used in production secret!
 import os
+from tempfile import NamedTemporaryFile
 from dotenv import load_dotenv
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management.utils import get_random_secret_key
@@ -31,10 +32,28 @@ APP_MODE = env("APP_MODE", "demo")
 if APP_MODE not in ("demo", "production"):
     raise ImproperlyConfigured("APP_MODE")
 PRODUCTION = APP_MODE == "production"
-SECRET_KEY = env("DJANGO_SECRET_KEY") or ("" if PRODUCTION else get_random_secret_key())
+
+
+def demo_secret_key():
+    path = BASE_DIR / ".local-secret.key"
+    if not path.is_file():
+        # 완전히 기록된 파일만 배치하고 먼저 실행된 프로세스의 키를 보존한다.
+        with NamedTemporaryFile(mode="w", dir=BASE_DIR, suffix=".key", delete=False) as output:
+            temporary = Path(output.name)
+            output.write(get_random_secret_key())
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            pass
+        finally:
+            temporary.unlink()
+    return path.read_text(encoding="ascii").strip()
+
+
+SECRET_KEY = env("DJANGO_SECRET_KEY") or ("" if PRODUCTION else demo_secret_key())
 if PRODUCTION and len(SECRET_KEY) < 50:
     raise ImproperlyConfigured("운영용 DJANGO_SECRET_KEY를 설정하세요.")
-DEBUG = True
+DEBUG = not PRODUCTION and env("DJANGO_DEBUG") == "1"
 ALLOWED_HOSTS = env("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
 CSRF_TRUSTED_ORIGINS = (
     [] if PRODUCTION else ["http://localhost:5173", "http://127.0.0.1:5173"]
@@ -43,30 +62,30 @@ if not PRODUCTION and env("DJANGO_DEV_ORIGIN"):
     CSRF_TRUSTED_ORIGINS.append(env("DJANGO_DEV_ORIGIN"))
 SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = PRODUCTION
 SECURE_SSL_REDIRECT = PRODUCTION
+SECURE_HSTS_SECONDS = int(env("DJANGO_HSTS_SECONDS", "3600")) if PRODUCTION else 0
 SESSION_COOKIE_HTTPONLY = True
+PUBLIC_APP_URL = env("PUBLIC_APP_URL", "http://127.0.0.1:5173" if not PRODUCTION else "").rstrip("/")
+EMAIL_HOST = env("EMAIL_HOST", "")
+EMAIL_PORT = int(env("EMAIL_PORT", "587"))
+EMAIL_HOST_USER = env("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = env("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = env("EMAIL_USE_TLS", "1") == "1"
+EMAIL_TIMEOUT = 10
+DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", "")
 CSRF_FAILURE_VIEW = "planner.common.csrf_failure"
 AI_SERVER_URL = env("AI_SERVER_URL", "http://127.0.0.1:8001").rstrip("/")
-AI_INTERNAL_TOKEN = env("AI_INTERNAL_TOKEN", "local-dev")
-# 모의 모드는 폐기했다. 계산은 항상 엔진으로 보낸다 (참조 호환용 상수)
-AI_MOCK = False
-# 계산 서버 계약: draft(웹 계약 초안, 기본) / engine(팀장 FastAPI 엔진 형식으로 변환)
-AI_CONTRACT = env("AI_CONTRACT", "engine")
+AI_INTERNAL_TOKEN = env("AI_INTERNAL_TOKEN", "")
+AI_MOCK = not PRODUCTION and env("AI_MOCK", "1") == "1"
+AI_CONTRACT = env("AI_CONTRACT", "draft")
+if AI_CONTRACT not in ("draft", "engine"):
+    raise ImproperlyConfigured("AI_CONTRACT")
 INSTALLED_APPS = [
-    "django.contrib.admin",
-    "django.contrib.messages",
-    "django.contrib.staticfiles",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
     "rest_framework",
     "planner",
-    "laws",
-    "schedules",
 ]
-# 팀장 laws 앱(law.go.kr 조회) 설정. 키는 .env 에만 둔다
-LAW_API_OC = env("LAW_API_OC", "")
-LAW_API_BASE_URL = env("LAW_API_BASE_URL") or "https://www.law.go.kr/DRF"
-LAW_API_TIMEOUT_SECONDS = float(env("LAW_API_TIMEOUT_SECONDS") or 10)
 AUTH_USER_MODEL = "planner.User"
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
@@ -74,24 +93,8 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
-    "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
-# admin 화면용 템플릿/정적 파일 설정
-TEMPLATES = [
-    {
-        "BACKEND": "django.template.backends.django.DjangoTemplates",
-        "APP_DIRS": True,
-        "OPTIONS": {
-            "context_processors": [
-                "django.template.context_processors.request",
-                "django.contrib.auth.context_processors.auth",
-                "django.contrib.messages.context_processors.messages",
-            ]
-        },
-    }
-]
-STATIC_URL = "static/"
 ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
 DB_ENGINE = env("DB_ENGINE", "sqlite")
@@ -141,7 +144,7 @@ REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "DEFAULT_PARSER_CLASSES": ["planner.parsers.ObjectJSONParser"],
     "EXCEPTION_HANDLER": "planner.common.handle_error",
-    "DEFAULT_THROTTLE_RATES": {"anon": "40/min"},
+    "DEFAULT_THROTTLE_RATES": {"account": "20/min"},
 }
 
 # 공개 정적 파일 경로와 분리한다. 여러 서버를 쓰면 동일한 비공개 볼륨을 지정한다.

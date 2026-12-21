@@ -55,7 +55,15 @@ def filter_rows(request, rows):
     if rows.model is m.Employee:
         q = params.get("q", "").strip()
         if q:
+            q = serializers.CharField(max_length=50).run_validation(q)
             rows = rows.filter(Q(name__icontains=q) | Q(employee_code__icontains=q))
+        if "is_active" in params:
+            rows = rows.filter(is_active=serializers.BooleanField().run_validation(params["is_active"]))
+        if "ordering" in params:
+            ordering = serializers.ChoiceField(
+                choices=("pk", "-pk", "name", "-name", "employee_code", "-employee_code")
+            ).run_validation(params["ordering"])
+            rows = rows.order_by(ordering, "pk")
     if rows.model in (m.StaffingDemand, m.WorkPreference):
         for key in ("work_date", "shift_id", "employee_id"):
             if key not in params or (

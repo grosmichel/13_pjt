@@ -2,6 +2,9 @@
 
 from pathlib import Path
 import os, subprocess, secrets, sys, tempfile, time, urllib.request
+from email import policy
+from email.parser import BytesParser
+import re
 from playwright.sync_api import sync_playwright
 
 base = Path(__file__).resolve().parents[1]
@@ -14,7 +17,7 @@ url = f"http://127.0.0.1:{frontend_port}"
 backend_url = f"http://127.0.0.1:{backend_port}"
 
 
-def inspect_ui(browser, password):
+def inspect_ui(browser, password, mailbox):
     page = browser.new_page(
         locale="ko-KR", timezone_id="Asia/Seoul", viewport=dict(width=1366, height=900)
     )
@@ -67,9 +70,15 @@ def inspect_ui(browser, password):
 
     try:
         login("demo_a_manager", "관리자")
+        assert not page.locator("canvas").count()
+        page.get_by_text("근무 통계", exact=True).click()
         page.get_by_text("교대별 목표 인원 합계").wait_for()
         page.locator("canvas").wait_for()
         capture("00-dashboard")
+        page.get_by_role("link", name="Shift Planner · 처음 화면").click()
+        page.wait_for_url("**/workplaces")
+        button("관리자로 입장")
+        page.wait_for_url("**/dashboard")
         go("/adjustments/1")
         page.get_by_text("이 조율은 휴가 승인이 필요합니다.", exact=False).wait_for()
         assert not page.get_by_role("button", name="대안 계산 요청").count()
@@ -172,6 +181,7 @@ def inspect_ui(browser, password):
         page.set_viewport_size(dict(width=390, height=844))
         login("demo_a_d1", "직원")
         page.locator(".tiles").wait_for()
+        page.get_by_text("근무 통계", exact=True).click()
         page.get_by_text("집계할 근무 배정이 없습니다.").wait_for()
         assert not page.locator("canvas").count()
         capture("08-staff")
@@ -242,6 +252,86 @@ def inspect_ui(browser, password):
             and selections[2].startswith("#1 ·")
         ), selections
         print("PASS comparison, consent, leave approval and linked adjustment")
+
+        go("/data-management")
+        page.get_by_role("heading", name="직원 일괄 등록").wait_for()
+        page.locator('input[type="file"]').set_input_files({
+            "name": "employees.csv",
+            "mimeType": "text/csv",
+            "buffer": "employee_code,name,skill_codes\nBROWSER01,신규 직원,A|B\n".encode(),
+        })
+        page.get_by_role("cell", name="신규 직원").wait_for()
+        button("1명 등록 확정")
+        page.get_by_text("1명을 등록했습니다.").wait_for()
+        with page.expect_download() as downloaded:
+            button("직원")
+        exported = Path(downloaded.value.path()).read_text(encoding="utf-8-sig")
+        assert "BROWSER01,신규 직원,True" in exported
+        for width in (320, 360, 390, 430, 768, 1024, 1280, 1366, 1440, 1920):
+            page.set_viewport_size({"width": width, "height": 900})
+            assert page.evaluate(
+                "document.documentElement.scrollWidth <= innerWidth + 1"
+            ), width
+        go("/account")
+        page.get_by_label("이메일").fill("browser-check@example.invalid")
+        button("이메일 저장")
+        page.get_by_text("이메일을 저장했습니다.").wait_for()
+        page.reload()
+        page.get_by_label("이메일").wait_for()
+        assert page.get_by_label("이메일").input_value() == "browser-check@example.invalid"
+        print("PASS account update, CSV preview/commit/export, and 10 viewport widths")
+        go("/employees")
+        page.get_by_label("이름 또는 사번").fill("BROWSER01")
+        button("직원 검색")
+        page.get_by_role("cell", name="신규 직원").wait_for()
+        button("로그아웃")
+        page.wait_for_url("**/login")
+        go("/signup")
+        page.get_by_label("사업장을 운영할 관리자").check()
+        page.get_by_label("아이디").fill("browser_new_manager")
+        page.get_by_label("이메일").fill("manager-new@example.invalid")
+        page.get_by_label("비밀번호", exact=True).fill(password)
+        page.get_by_label("비밀번호 확인", exact=True).fill(password)
+        button("회원가입")
+        page.wait_for_url("**/workplaces?start=manager")
+        page.get_by_label("사업장명").fill("신규 사업장")
+        page.get_by_label("업종").fill("제조업")
+        page.get_by_label("근무 체계").fill("3교대")
+        button("사업장 생성")
+        page.get_by_role("heading", name="초기 설정").wait_for()
+        go("/data-management")
+        page.locator('input[type="file"]').set_input_files({
+            "name": "new-site.csv",
+            "mimeType": "text/csv",
+            "buffer": "employee_code,name,skill_codes\nEMP1,초대 직원,\n".encode(),
+        })
+        page.get_by_role("cell", name="초대 직원").wait_for()
+        button("1명 등록 확정")
+        page.get_by_text("1명을 등록했습니다.").wait_for()
+        go("/employees")
+        button("이메일 초대")
+        page.get_by_label("초대받을 이메일").fill("staff-new@example.invalid")
+        button("초대 이메일 보내기")
+        page.get_by_text("직원 초대 이메일을 보냈습니다.").wait_for()
+        message = BytesParser(policy=policy.default).parsebytes(next(mailbox.glob("*.log")).read_bytes())
+        link = re.search(re.escape(url) + r"/join#\S+", message.get_body().get_content()).group()
+        button("로그아웃")
+        page.wait_for_url("**/login")
+        go("/signup")
+        page.get_by_label("사업장에 합류할 직원").check()
+        page.get_by_label("아이디").fill("browser_new_staff")
+        page.get_by_label("이메일").fill("staff-new@example.invalid")
+        page.get_by_label("비밀번호", exact=True).fill(password)
+        page.get_by_label("비밀번호 확인", exact=True).fill(password)
+        button("회원가입")
+        page.wait_for_url("**/workplaces?start=employee")
+        assert not page.get_by_role("button", name="사업장 생성").count()
+        page.goto(link, wait_until="networkidle")
+        page.get_by_label("초대 코드").wait_for()
+        button("초대 수락")
+        page.wait_for_url("**/dashboard")
+        page.get_by_role("heading", name="오늘의 근무").wait_for()
+        print("PASS manager/staff signup, new workplace, empty dashboard and emailed invitation (file backend)")
         assert not errors, errors
         print("Browser checks passed")
     except Exception:
@@ -269,6 +359,20 @@ def run(tmp, bridge=None):
             AI_SERVER_URL=bridge.address,
             AI_INTERNAL_TOKEN=bridge.token,
             NO_PROXY="127.0.0.1",
+        )
+    else:
+        settings_module = Path(tmp) / "browser_mail_settings.py"
+        mailbox = Path(tmp) / "mail"
+        settings_module.write_text(
+            "from config.settings import *\n"
+            "EMAIL_BACKEND = 'django.core.mail.backends.filebased.EmailBackend'\n"
+            "EMAIL_HOST = 'localhost'\nDEFAULT_FROM_EMAIL = 'test@example.invalid'\n"
+            f"EMAIL_FILE_PATH = {str(mailbox)!r}\nPUBLIC_APP_URL = {url!r}\n",
+            encoding="utf-8",
+        )
+        env.update(
+            DJANGO_SETTINGS_MODULE="browser_mail_settings",
+            PYTHONPATH=os.pathsep.join(filter(None, [tmp, os.getenv("PYTHONPATH")])),
         )
 
     def manage(*args, script=None):
@@ -344,7 +448,7 @@ def run(tmp, bridge=None):
             if bridge:
                 bridge.inspect(browser, password, env["SQLITE_PATH"])
             else:
-                inspect_ui(browser, password)
+                inspect_ui(browser, password, mailbox)
             browser.close()
     finally:
         for p in services:

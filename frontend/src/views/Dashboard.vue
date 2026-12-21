@@ -3,42 +3,63 @@ import { ref, onMounted, computed } from 'vue'
 import { Bar } from 'vue-chartjs'
 import { Chart, CategoryScale, LinearScale, BarElement, Tooltip } from 'chart.js'
 import { useWork } from '../work'
+import { api } from '../api'
 import Feedback from '../components/Feedback.vue'
 import State from '../components/State.vue'
 import Icon from '../components/Icon.vue'
-import WeekPattern from '../components/WeekPattern.vue'
 Chart.register(CategoryScale, LinearScale, BarElement, Tooltip)
-const { store, rows, run, busy, error } = useWork()
+const { store, rows, run, busy, error, base } = useWork()
 const plans = ref([]),
   leaves = ref([]),
   actions = ref([]),
   shifts = ref([]),
-  demands = ref([])
+  inventory = ref(null),
+  grants = ref([])
 const manager = store.manager
-const systemName = String(store.workplace.work_system).replace(/^(\d+)_shift$/, '$1교대')
+const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format(new Date())
+const showStatistics = ref(false)
 const schedulesPath = manager ? '/schedules' : '/my-schedule'
 const leavesPath = manager ? '/leaves' : '/my-leaves'
 onMounted(() =>
   run(async () => {
-    const [schedule, leave, action, shift, demand] = await Promise.all([
+    const [schedule, leave, action, shift, details] = await Promise.all([
       rows(manager ? 'schedules/' : 'my-schedule/'),
       rows('leaves/'),
       rows(manager ? 'adjustments/?summary=1' : 'my-consents/'),
       rows('shifts/'),
-      manager ? rows('demands/') : [],
+      manager ? api.get(base + 'data/').then(({ data }) => data) : rows('leave-grants/'),
     ])
     plans.value = schedule
     leaves.value = leave
     actions.value = action
     shifts.value = shift
-    demands.value = demand
+    if (manager) inventory.value = details
+    else grants.value = details
   }),
 )
 const pending = computed(() => leaves.value.filter((l) => l.status === 'pending'))
+const setup = computed(() => {
+  const data = inventory.value
+  if (!data) return []
+  return [
+    ['활성 직원 등록', '/employees', data.active_employees],
+    ['교대 유형 등록', '/settings/shifts', data.shifts],
+    ['현재 근로계약 확인', '/employees', data.active_employees && !data.missing_current_contract],
+    ['인력 수요 등록', '/settings/demands', data.demands],
+    ['첫 근무표 기간 등록', '/schedules/create', data.schedules],
+  ]
+})
+const todayShifts = computed(() => plans.value.filter((p) => p.work_date === today))
+const nextShift = computed(() => [...plans.value]
+  .filter((p) => p.work_date > today && !p.leave_conflict)
+  .sort((a, b) => a.work_date.localeCompare(b.work_date))[0])
+const balance = computed(() => grants.value
+  .filter((g) => g.granted_date <= today && g.expiry_date >= today)
+  .reduce((sum, g) => sum + g.balance_minutes, 0))
 const recent = computed(() =>
   [...plans.value]
     .sort((a, b) => (manager ? b.id - a.id : b.work_date.localeCompare(a.work_date)))
-    .slice(0, 4),
+    .slice(0, 2),
 )
 const tiles = computed(() => [
   [
@@ -54,12 +75,13 @@ const tiles = computed(() => [
     actions.value.filter((a) => ['pending', 'proposed', 'selected'].includes(a.status)).length,
     manager ? '/adjustments' : '/my-consents',
   ],
-])
+].filter(([, , count]) => count > 0))
 const totals = computed(() => {
+  if (manager) return shifts.value.map((s) => inventory.value?.target_by_shift[s.id] || 0)
   const byShift = new Map()
-  for (const row of manager ? demands.value : plans.value) {
-    if (!manager && row.leave_conflict) continue
-    byShift.set(row.shift_id, (byShift.get(row.shift_id) || 0) + (row.target_staff ?? 1))
+  for (const row of plans.value) {
+    if (row.leave_conflict) continue
+    byShift.set(row.shift_id, (byShift.get(row.shift_id) || 0) + 1)
   }
   return shifts.value.map((s) => byShift.get(s.id) || 0)
 })
@@ -96,12 +118,7 @@ const options = {
     <section class="welcome row">
       <div>
         <h2>{{ manager ? '사업장 근무 현황' : '나의 근무 현황' }}</h2>
-        <p>
-          {{ store.workplace.name
-          }}<span v-if="!store.workplace.name.includes(systemName)"> · {{ systemName }}</span>
-        </p>
       </div>
-      <WeekPattern class="pattern" />
       <router-link class="button push" :to="manager ? '/schedules/create' : leavesPath"
         ><Icon :name="manager ? 'plus' : 'leave'" :size="17" />{{
           manager ? '근무표 생성' : '휴가 신청'
@@ -109,7 +126,49 @@ const options = {
       >
     </section>
     <template v-if="!busy && !error">
-      <div class="tiles">
+      <section v-if="manager && inventory && (Object.keys(inventory.assigned_today_by_shift).length || Object.keys(inventory.demo_assigned_today_by_shift).length)" class="card stack">
+        <div class="row">
+          <h2>오늘의 확정표 배정</h2>
+          <router-link class="push" to="/data-management">사업장 데이터 · 활성 직원 {{ inventory.active_employees }}명</router-link>
+        </div>
+        <div class="row" v-if="Object.keys(inventory.assigned_today_by_shift).length">
+          <span v-for="(count, code) in inventory.assigned_today_by_shift" :key="code">{{ code }} · {{ count }}명</span>
+        </div>
+        <p v-else class="muted">오늘 확정표에 배정된 근무가 없습니다.</p>
+        <div class="row" v-if="Object.keys(inventory.demo_assigned_today_by_shift).length">
+          <State value="demo_only" />
+          <span v-for="(count, code) in inventory.demo_assigned_today_by_shift" :key="code">{{ code }} · {{ count }}명</span>
+        </div>
+      </section>
+      <section v-if="manager && setup.some(([, , done]) => !done)" class="card stack">
+        <h2>초기 설정</h2>
+        <div class="row">
+          <router-link v-for="[label, path, done] in setup" :key="label" :to="path">
+            {{ label }} · {{ done ? '완료' : '필요' }}
+          </router-link>
+        </div>
+      </section>
+      <div v-if="!manager" class="grid">
+        <section class="card stack">
+          <h2>오늘의 근무</h2>
+          <p v-if="!todayShifts.length" class="muted">오늘 확정된 배정이 없습니다.</p>
+          <div v-for="shift in todayShifts" :key="shift.version_id" class="row">
+            {{ shift.leave_conflict ? '승인 휴가 · 재조율 필요' : shift.code + ' · ' + shift.minutes + '분' }}
+            <State v-if="shift.demo_only" value="demo_only" />
+          </div>
+          <router-link :to="schedulesPath">개인 근무표</router-link>
+        </section>
+        <section class="card stack">
+          <h2>다음 근무와 휴가</h2>
+          <div v-if="nextShift" class="row">
+            {{ nextShift.work_date }} · {{ nextShift.code }}
+            <State v-if="nextShift.demo_only" value="demo_only" />
+          </div>
+          <p v-else class="muted">예정된 확정 배정이 없습니다.</p>
+          <router-link :to="leavesPath">오늘 유효한 연차 잔여량 {{ balance }}분</router-link>
+        </section>
+      </div>
+      <div v-if="tiles.length" class="tiles">
         <router-link class="card" v-for="[icon, name, count, path] in tiles" :key="path" :to="path">
           <div class="row">
             <span class="symbol" :class="icon"><Icon :name="icon" :size="21" /></span> {{ name
@@ -119,7 +178,6 @@ const options = {
         </router-link>
       </div>
       <div class="grid overview">
-        <div class="stack">
           <section class="card">
             <div class="row">
               <h2>{{ manager ? '최근 근무표' : '최근 배정' }}</h2>
@@ -158,7 +216,7 @@ const options = {
               {{ manager ? '검토할 신청이 없습니다.' : '아직 신청한 휴가가 없습니다.' }}
             </p>
             <router-link
-              v-for="l in (manager ? pending : leaves).slice(0, 3)"
+              v-for="l in (manager ? pending : leaves).slice(0, 2)"
               :key="l.id"
               class="row line"
               :to="{ path: leavesPath, query: { request: l.id } }"
@@ -172,8 +230,10 @@ const options = {
               <State class="push" :value="l.status" />
             </router-link>
           </section>
-        </div>
-        <section class="card stack">
+      </div>
+      <details class="card overview" @toggle="showStatistics = $event.currentTarget.open">
+        <summary>근무 통계</summary>
+        <div v-if="showStatistics" class="stack">
           <div>
             <h2>{{ manager ? '교대별 목표 인원 합계' : '교대별 배정 횟수' }}</h2>
             <p class="muted">전체 등록 기간 기준{{ manager ? '' : ' · 승인 휴가 충돌 제외' }}</p>
@@ -191,8 +251,8 @@ const options = {
           <p v-else class="muted">
             {{ manager ? '등록된 목표 인원이 없습니다.' : '집계할 근무 배정이 없습니다.' }}
           </p>
-        </section>
-      </div>
+        </div>
+      </details>
     </template>
   </div>
 </template>
@@ -204,31 +264,18 @@ const options = {
   background: linear-gradient(108deg, #112c55, #1a4c98);
   color: white;
   border-radius: 16px;
-  padding: 27px 30px;
+  padding: 17px 22px;
 }
 .welcome h2 {
   font-size: 24px;
-}
-.welcome p {
-  color: #c9dfff;
-  font-size: 14px;
-  margin-top: 4px;
 }
 .welcome .button {
   background: white;
   color: #185bdd;
 }
-.pattern {
-  position: absolute;
-  z-index: -1;
-  transform: rotate(-10deg);
-  opacity: 0.32;
-  right: 23%;
-  width: 260px;
-}
 .tiles {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
   gap: 16px;
 }
 .tiles .card {
@@ -265,9 +312,6 @@ const options = {
 .overview {
   font-size: 14px;
 }
-.overview > .stack > section {
-  flex: 1;
-}
 .overview .card > .muted,
 .line {
   padding-top: 15px;
@@ -299,10 +343,6 @@ const options = {
     gap: 6px;
     font-size: 14px;
   }
-  .pattern {
-    right: 26%;
-    width: 188px;
-  }
 }
 @media (max-width: 640px) {
   .welcome {
@@ -311,12 +351,6 @@ const options = {
   }
   .welcome h2 {
     font-size: 18px;
-  }
-  .welcome p {
-    display: none;
-  }
-  .pattern {
-    opacity: 0.12;
   }
   .welcome .button {
     font-size: 13px;

@@ -4,9 +4,11 @@ import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useStore } from '../store'
 import { api, explain } from '../api'
-const signup = useRoute().path === '/signup',
+const route = useRoute(),
+  signup = route.path === '/signup',
   router = useRouter(),
   s = useStore()
+const accountType = ref(route.query.next === 'join' ? 'employee' : 'manager')
 const form = ref({ username: '', password: '' }),
   busy = ref(false),
   error = ref('')
@@ -17,10 +19,16 @@ async function submit() {
   try {
     if (signup && form.value.password !== form.value.password_confirm)
       throw Error('비밀번호 확인이 일치하지 않습니다.')
-    const response = await api.post(signup ? 'auth/signup/' : 'auth/login/', form.value)
+    const response = await api.post(
+      signup ? 'auth/signup/' : 'auth/login/',
+      signup ? { ...form.value, account_type: accountType.value } : form.value,
+    )
     s.user = response.data
+    s.sessionNotice = ''
     s.choose(null)
-    await router.replace('/workplaces')
+    if (route.query.next === 'join') await router.replace('/join')
+    else if (signup) await router.replace({ path: '/workplaces', query: { start: accountType.value } })
+    else await router.replace('/workplaces')
   } catch (e) {
     error.value = explain(e)
   } finally {
@@ -37,6 +45,13 @@ async function submit() {
     </div>
     <form class="card stack" @submit.prevent="submit">
       <h2>{{ signup ? '계정 만들기' : '로그인' }}</h2>
+      <p v-if="s.sessionNotice" class="warn" role="status">{{ s.sessionNotice }}</p>
+      <fieldset v-if="signup" class="stack account-type">
+        <legend>가입 목적</legend>
+        <label><input type="radio" v-model="accountType" value="manager" /> 사업장을 운영할 관리자</label>
+        <label><input type="radio" v-model="accountType" value="employee" /> 사업장에 합류할 직원</label>
+        <p class="muted">{{ accountType === 'manager' ? '가입 후 새 사업장을 만들 수 있습니다.' : '가입 후 관리자가 보낸 이메일 초대를 수락하세요.' }}</p>
+      </fieldset>
       <label>아이디<input v-model.trim="form.username" required autocomplete="username" /></label>
       <label v-if="signup">이메일<input type="email" v-model.trim="form.email" required /></label>
       <label
@@ -55,7 +70,7 @@ async function submit() {
       /></label>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <button :disabled="busy">{{ busy ? '처리 중…' : signup ? '회원가입' : '로그인' }}</button>
-      <router-link :to="signup ? '/login' : '/signup'">{{
+      <router-link :to="{ path: signup ? '/login' : '/signup', query: route.query.next === 'join' ? { next: 'join' } : {} }">{{
         signup ? '로그인으로 돌아가기' : '처음이신가요? 회원가입'
       }}</router-link>
     </form>
@@ -101,6 +116,15 @@ form button {
 }
 form input {
   min-height: 45px;
+}
+.account-type label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.account-type input {
+  min-height: 0;
+  width: auto;
 }
 @media (max-width: 440px) {
   .access {

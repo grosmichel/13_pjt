@@ -393,6 +393,17 @@ details[open] > summary {
   color: #1b56ce;
   box-shadow: 0 1px 5px #10295224;
 }
+.schedule-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.schedule-steps li {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f5f8fd;
+}
 @media (max-width: 820px) {
   .grid {
     grid-template-columns: minmax(0, 1fr);

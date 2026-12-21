@@ -33,7 +33,7 @@ const sections = [
       '/policies': 'policy',
     },
   ],
-  ['자료 및 소통', { '/datasets': 'books', '/community': 'chat', '/workplaces': 'site' }],
+  ['자료 및 소통', { '/data-management': 'bars', '/datasets': 'books', '/community': 'chat', '/workplaces': 'site' }],
 ]
 const groups = computed(() =>
   sections
@@ -61,8 +61,7 @@ async function logout() {
   busy.value = true
   try {
     await api.post('auth/logout/')
-    s.choose(null)
-    s.user = null
+    s.endSession()
     await router.replace('/login')
   } catch (e) {
     error.value = explain(e)
@@ -75,7 +74,7 @@ async function logout() {
   <div v-if="s.user" class="shell" @keydown.esc="show = false">
     <aside>
       <div class="row">
-        <router-link :to="s.workplace ? '/dashboard' : '/workplaces'" class="brand"
+        <router-link to="/workplaces" class="brand" aria-label="Shift Planner · 처음 화면"
           ><i></i>Shift Planner</router-link
         >
         <button class="menu" aria-controls="navigation" :aria-expanded="show" @click="show = !show">
@@ -90,6 +89,7 @@ async function logout() {
             :key="item.path"
             :to="item.path"
             :class="{ current: active(item.path) }"
+            :aria-current="active(item.path) ? 'page' : undefined"
             @click="show = false"
           >
             <Icon :name="item.icon" />{{ item.title }}
@@ -117,6 +117,9 @@ async function logout() {
           <div class="card">
             <strong>{{ s.user.username }} · #{{ s.user.id }}</strong>
             <p>{{ s.user.email }}</p>
+            <router-link to="/account" @click="$event.currentTarget.closest('details').open = false">
+              계정 설정
+            </router-link>
             <small v-if="s.workplace">사업장 변경 번호 {{ s.workplace.revision }}</small>
           </div>
         </details>
@@ -131,7 +134,7 @@ async function logout() {
       </section>
     </main>
   </div>
-  <router-view v-else-if="route.meta.role === 'public'" :key="route.path" />
+  <router-view v-else-if="['public', 'entry'].includes(route.meta.role)" :key="route.path" />
 </template>
 <style scoped>
 .shell {
@@ -189,7 +192,7 @@ nav .current {
   box-shadow: 0 3px 10px #0519384d;
 }
 header {
-  padding: 13px 4%;
+  padding: 13px clamp(14px, 2.3vw, 42px);
   border-bottom: 1px solid var(--line);
   background: #fff;
   min-height: 68px;
@@ -247,6 +250,7 @@ header .signout {
   width: min(240px, 73vw);
   padding: 18px;
   box-shadow: 0 16px 40px #16315c24;
+  overflow-wrap: anywhere;
 }
 .username {
   max-width: 150px;
@@ -272,9 +276,7 @@ header .signout {
   padding: 6px 0 6px 16px;
 }
 .content {
-  padding: 30px 4% 58px;
-  max-width: 1560px;
-  margin: auto;
+  padding: 30px clamp(14px, 2.3vw, 42px) 58px;
 }
 .menu {
   display: none;
@@ -309,7 +311,7 @@ header .signout {
   }
   nav section {
     margin-top: 14px;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   nav h2 {
     grid-column: span 2;
@@ -333,8 +335,8 @@ header .signout {
   }
   .signout {
     padding: 6px;
-    width: 32px;
-    min-height: 34px;
+    width: 42px;
+    min-height: 42px;
     border: none;
   }
   .site-link {
