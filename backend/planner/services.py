@@ -4,11 +4,16 @@ from collections import Counter
 from datetime import datetime, time, timedelta
 from django.conf import settings
 from django.db import transaction
+from django.db.models import F, Q
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
-from .common import Conflict, version_for_work_date
+from engine.rules.catalog import HARD_RULES, editable, int_params
+from .common import Conflict, bump, version_for_work_date
 from .models import (
+    CompanyPolicy,
+    ConstraintRule,
     EmploymentContract,
+    LawRule,
     LeaveGrant,
     LeaveReview,
     LeaveRequest,
@@ -16,6 +21,7 @@ from .models import (
     ScheduleVersion,
     ShiftAssignment,
     StaffingDemand,
+    Workplace,
 )
 from .validators import work_intervals
 
@@ -48,13 +54,12 @@ def planned_assignments(employee, start, end):
         schedule__end_date__gte=dates[0],
     )
     confirmed = versions.filter(status="confirmed")
-    selected = confirmed
-    if settings.APP_MODE == "demo":
-        selected = confirmed | versions.filter(
-            status="draft",
-            solver_status="NOT_RUN",
-            input_snapshot__data_origin="synthetic",
-        ).exclude(schedule_id__in=confirmed.values("schedule_id"))
+    # 확정표가 없는 기간은 가상 기준표(v4 원안)를 근무 예정으로 본다.
+    selected = confirmed | versions.filter(
+        status="draft",
+        solver_status="NOT_RUN",
+        input_snapshot__data_origin="synthetic",
+    ).exclude(schedule_id__in=confirmed.values("schedule_id"))
     # 하루만 배정된 표를 근거로 미계획 기간 전체를 승인하는 경우를 막는다.
     cursor = timezone.localtime(start)
     for first_day, last_day in selected.order_by("schedule__start_date").values_list(
@@ -244,14 +249,11 @@ def estimate_minutes(employee, start, end, shifts):
         schedule__start_date__lte=last,
         schedule__end_date__gte=min(first, min(dates)),
     )
-    if versions.filter(status="confirmed").exists() or (
-        settings.APP_MODE == "demo"
-        and versions.filter(
-            status="draft",
-            solver_status="NOT_RUN",
-            input_snapshot__data_origin="synthetic",
-        ).exists()
-    ):
+    if versions.filter(status="confirmed").exists() or versions.filter(
+        status="draft",
+        solver_status="NOT_RUN",
+        input_snapshot__data_origin="synthetic",
+    ).exists():
         raise Conflict("이미 예정표가 있는 기간입니다. 기간을 분리해 신청하세요.")
     eligible = StaffingDemand.objects.filter(
         workplace_id=employee.workplace_id,
@@ -368,3 +370,196 @@ def cancel_for_adjustment(adjustment, proposal, reviewer, revision, ticket):
             input_revision=revision,
             analysis_result={"adjustment_id": adjustment.pk, "proposal_id": proposal.pk, "receipt": ticket},
         )
+
+
+# ---------------------------------------------------------------- 법령·사내 규정 규칙
+# 규칙 종류와 매개변수 형식은 engine/rules/catalog.py 에서만 정의한다.
+# 법령 규칙(LawRule)은 전 사업장 공통, 사내 규정 규칙(ConstraintRule)은 사업장별이다.
+# 값을 바꾸면 현재 값을 덮어쓰고, 영향받는 사업장의 변경 번호(revision)를 올려 이전 입력으로 만든 초안을 무효로 한다.
+
+
+def law_rule_rows(workplace_id):
+    """계산 입력(verified_rules)에 넣을 법령 규칙. 사내 규정과 같은 형식이며 scope=law 로 구분한다."""
+    return [
+        {
+            "id": f"law-{rule.pk}",
+            "scope": "law",
+            "workplace_id": workplace_id,
+            "rule_type": rule.rule_type,
+            "parameters": rule.parameters,
+            "priority": "hard",
+            "relaxable": False,
+            "status": "approved",
+            "law_version_id": None,
+            "company_policy_id": None,
+            "approved_by_id": rule.updated_by_id,
+        }
+        for rule in LawRule.objects.order_by("rule_type")
+    ]
+
+
+def law_parameters(kind, parameters):
+    spec = HARD_RULES.get(kind)
+    if not spec or not spec.get("law_params"):
+        raise ValidationError({"rule_type": "법령 규칙으로 둘 수 없는 종류입니다."})
+    if not isinstance(parameters, dict) or set(parameters) != set(spec["law_params"]):
+        raise ValidationError({"parameters": "법령 규칙의 입력 항목을 확인하세요."})
+    for key, minimum, maximum in int_params(kind):
+        if key not in parameters:
+            continue
+        value = parameters[key]
+        if type(value) is not int or value < minimum or (maximum is not None and value > maximum):
+            raise ValidationError({"parameters": f"{key}의 정수 범위를 확인하세요."})
+    return dict(parameters)
+
+
+def touch_all_workplaces(request, wid):
+    """법령은 모든 사업장에 적용되므로 요청 사업장은 변경 번호를 확인하고, 나머지는 함께 올린다."""
+    workplace = bump(request, wid)
+    Workplace.objects.exclude(pk=wid).update(revision=F("revision") + 1)
+    return workplace
+
+
+def save_law_rule(request, wid, kind, data):
+    if not isinstance(data, dict) or set(data) - {"parameters", "reference", "note", "expected_revision"}:
+        raise ValidationError("parameters, reference, note만 입력하세요.")
+    parameters = law_parameters(kind, data.get("parameters"))
+    reference, note = data.get("reference", ""), data.get("note", "")
+    if not isinstance(reference, str) or len(reference) > 200 or not isinstance(note, str) or len(note) > 500:
+        raise ValidationError("근거 법령은 200자, 메모는 500자 이내로 입력하세요.")
+    with transaction.atomic():
+        touch_all_workplaces(request, wid)
+        rule, _ = LawRule.objects.select_for_update().get_or_create(
+            rule_type=kind, defaults={"parameters": parameters}
+        )
+        rule.parameters, rule.reference, rule.note = parameters, reference.strip(), note.strip()
+        rule.updated_by, rule.updated_at = request.user, timezone.now()
+        rule.evaluation = {}  # 값이 바뀌면 이전 GMS 평가는 의미가 없다
+        rule.save()
+    return rule
+
+
+def delete_law_rule(request, wid, kind):
+    with transaction.atomic():
+        touch_all_workplaces(request, wid)
+        deleted, _ = LawRule.objects.filter(rule_type=kind).delete()
+    if not deleted:
+        raise Conflict("등록되지 않은 법령 규칙입니다.")
+
+
+def active_policy(workplace_id):
+    today = timezone.localdate()
+    return (
+        CompanyPolicy.objects.filter(workplace_id=workplace_id, effective_date__lte=today)
+        .filter(Q(end_date__isnull=True) | Q(end_date__gte=today))
+        .order_by("-effective_date", "-version")
+        .first()
+    )
+
+
+def save_company_rule(request, membership, kind, parameters):
+    """사내 규정 규칙을 사업장마다 종류별 하나로 관리한다. 있으면 덮어쓰고 없으면 만든다."""
+    from .serializers import RuleSerializer
+
+    if kind not in HARD_RULES or not editable(kind):
+        raise ValidationError({"rule_type": "사내 규정에서 값을 입력하는 규칙이 아닙니다."})
+    wid = membership.workplace_id
+    status = "approved"
+    with transaction.atomic():
+        workplace = bump(request, wid)
+        context = {"member": membership, "workplace": workplace}
+        rules = ConstraintRule.objects.select_for_update().filter(
+            workplace_id=wid, rule_type=kind, law_version__isnull=True
+        ).order_by("pk")
+        rule = rules.first()
+        if rule:
+            # 같은 종류가 여럿 남아 있으면 하나로 정리한다 (값은 덮어쓰는 정책).
+            rules.exclude(pk=rule.pk).delete()
+            serializer = RuleSerializer(rule, data={"parameters": parameters}, partial=True, context=context)
+        else:
+            policy = active_policy(wid)
+            serializer = RuleSerializer(data={
+                "rule_type": kind, "parameters": parameters, "priority": "hard", "relaxable": False,
+                "company_policy_id": policy.pk if policy else None,
+            }, context=context)
+        serializer.is_valid(raise_exception=True)
+        return serializer.save(workplace=workplace, status=status, approved_by=request.user)
+
+
+def delete_company_rule(request, membership, kind):
+    with transaction.atomic():
+        bump(request, membership.workplace_id)
+        deleted, _ = ConstraintRule.objects.filter(
+            workplace_id=membership.workplace_id, rule_type=kind, law_version__isnull=True
+        ).delete()
+    if not deleted:
+        raise Conflict("등록되지 않은 사내 규정 규칙입니다.")
+
+
+LAW_EVALUATION_PROMPT = (
+    "당신은 한국 노동법 검토 보조자입니다. 근무표 엔진에 넣을 법령 규칙 값이 첨부한 조문과 맞는지 평가만 하세요. "
+    "값을 새로 정하거나 바꾸지 마세요. JSON 하나만 반환하세요. 형식: "
+    "{\"evaluations\":[{\"rule_type\":\"입력의 rule_type\",\"verdict\":\"consistent|inconsistent|unclear\","
+    "\"reason\":\"한국어 2문장 이내\",\"quote\":\"근거 조문 문장 그대로, 없으면 빈 문자열\"}]}. "
+    "consistent: 조문의 기준과 같다. inconsistent: 조문 기준보다 느슨하거나 다르다. unclear: 첨부 조문만으로 판단할 수 없다."
+)
+VERDICTS = ("consistent", "inconsistent", "unclear")
+
+
+def evaluate_law_rules():
+    """현재 법령 규칙 값을 현행 조문과 비교해 GMS 평가를 저장한다. 외부 호출은 트랜잭션 밖에서 한다.
+    평가는 참고용이며 계산이나 확정을 막지 않는다."""
+    import json
+
+    from lawreview.client import InvalidSource, gms_chat, preview_laws
+
+    rules = list(LawRule.objects.order_by("rule_type"))
+    if not rules:
+        raise Conflict("평가할 법령 규칙이 없습니다.")
+    texts = {
+        (law["law_id"], article["number"]): f"{law['name']} 제{article['number']}조\n{article['content']}"
+        for law in preview_laws() for article in law["articles"]
+    }
+    items = []
+    for rule in rules:
+        spec = HARD_RULES[rule.rule_type]
+        items.append({
+            "rule_type": rule.rule_type,
+            "label": spec["label"],
+            "parameters": {
+                name: [rule.parameters[name], spec["params"][name].get("label", name)]
+                for name in rule.parameters
+            },
+            "articles": [texts[ref] for ref in spec.get("law_articles", ()) if ref in texts],
+        })
+    raw = gms_chat([
+        {"role": "system", "content": LAW_EVALUATION_PROMPT},
+        {"role": "user", "content": json.dumps({"rules": items}, ensure_ascii=False)},
+    ])
+    try:
+        start, end = raw.index("{"), raw.rindex("}") + 1
+        rows = json.loads(raw[start:end])["evaluations"]
+        result = {}
+        for row in rows:
+            if row["rule_type"] in result or row["verdict"] not in VERDICTS:
+                raise ValueError()
+            result[row["rule_type"]] = {
+                "verdict": row["verdict"],
+                "reason": str(row.get("reason", ""))[:500],
+                "quote": str(row.get("quote", ""))[:500],
+            }
+    except (ValueError, KeyError, TypeError):
+        raise InvalidSource("GMS 평가 응답 형식을 확인할 수 없습니다.") from None
+    now = timezone.now().isoformat()
+    with transaction.atomic():
+        for rule in LawRule.objects.select_for_update().filter(pk__in=[r.pk for r in rules]):
+            before = next(r for r in rules if r.pk == rule.pk)
+            if rule.parameters != before.parameters:
+                continue  # 평가 중 값이 바뀌면 저장하지 않는다
+            found = result.get(rule.rule_type)
+            rule.evaluation = dict(
+                found or {"verdict": "unclear", "reason": "GMS가 이 규칙을 평가하지 않았습니다.", "quote": ""},
+                parameters=rule.parameters, model=settings.LAW_LLM_MODEL, evaluated_at=now,
+            )
+            rule.save(update_fields=["evaluation"])
+    return LawRule.objects.order_by("rule_type")

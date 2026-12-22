@@ -5,6 +5,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 from rest_framework.exceptions import APIException, ValidationError
 
+from engine.rules.catalog import HARD_RULES, fixed_mismatch
 from planner.common import Conflict
 from planner.laws import Article
 from planner.models import LawVersion
@@ -201,7 +202,7 @@ def compatible_breaks(proposal):
 
 def verify_workplace_rule(kind, parameters, article_id, start=None, end=None):
     """사업장 관리자가 적용 범위를 확인한 기존 제약만 계산기에 전달한다."""
-    if kind != "BREAK_MIN" or parameters.get("waiver_supported", False) is not False:
+    if not HARD_RULES.get(kind, {}).get("law_linkable") or fixed_mismatch(kind, parameters):
         raise Conflict("이 법령 변수는 현재 근무표 엔진 계약과 연결되지 않았습니다.")
     latest = LawRun.objects.filter(kind="sync").first()
     approved = LawReview.objects.filter(status="approved").first()

@@ -249,6 +249,25 @@ class ConstraintRule(models.Model):
         ]
 
 
+class LawRule(models.Model):
+    """전 사업장 공통 법령 제약. 규칙 종류마다 현재 값 하나이며 수정 시 덮어쓴다.
+    계산에 쓴 값은 근무표 버전의 input_snapshot 에 남는다."""
+
+    id = models.BigAutoField(primary_key=True)
+    rule_type = models.CharField(max_length=50, unique=True)
+    parameters = models.JSONField()
+    reference = models.CharField(max_length=200, blank=True)
+    note = models.CharField(max_length=500, blank=True)
+    updated_by = models.ForeignKey(
+        "User", on_delete=models.PROTECT, db_column="updated_by_id", null=True, blank=True
+    )
+    updated_at = models.DateTimeField(default=timezone.now)
+    evaluation = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        db_table = "law_rule"
+
+
 class ShiftType(models.Model):
     """교대 유형"""
 

@@ -37,7 +37,7 @@ def add_weekly_minutes(model, idx):
 def rest_violations(idx, keys_by_emp_day):
     """(앞 근무 key, 뒤 근무 key, 휴식 분) 중 최소 휴식 미만이거나 겹치는 쌍.
     야간 근무(종료 > 1440)가 있으므로 다음 날뿐 아니라 그 이후 날짜까지, 휴식이 부족할 수 있는 범위를 모두 본다."""
-    min_rest = idx["rules"]["min_rest_minutes"]
+    min_rest = idx["rules"]["min_rest_minutes"] or 0  # 규칙이 없으면 겹치는 근무만 금지
     shifts = idx["shifts"]
     day = 24 * 60
     latest_end = max((s["end_minute"] for s in shifts.values()), default=0)
@@ -61,7 +61,7 @@ def add_min_rest(model, idx):
 def add_max_consecutive_days(model, idx):
     limit = idx["rules"]["max_consecutive_days"]
     n_days = len(idx["dates"])
-    if limit >= n_days:
+    if not limit or limit >= n_days:  # 규칙이 없으면 미적용
         return
     for e in range(len(idx["employees"])):
         for start in range(n_days - limit):

@@ -1,6 +1,5 @@
 from getpass import getpass
 
-from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
@@ -15,8 +14,8 @@ class Command(BaseCommand):
         parser.add_argument("username")
 
     def handle(self, *args, username, **options):
-        if settings.APP_MODE != "demo" or not username.startswith("demo_"):
-            raise CommandError("v4 실험 전용입니다.")
+        if not username.startswith("demo_"):
+            raise CommandError("demo_ 로 시작하는 가상 계정만 설정할 수 있습니다.")
         user = User.objects.filter(
             username=username,
             email__endswith="@example.invalid",

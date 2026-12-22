@@ -97,15 +97,17 @@ def schedule_facts(request, assignments):
 
     checks = [
         {"rule": "하루 1근무", "limit": 1, "actual": worst["per_day"], "ok": worst["per_day"] <= 1},
-        {"rule": "근무 간 최소 휴식(분)", "limit": rules["min_rest_minutes"], "actual": worst["rest"],
-         "ok": worst["rest"] is None or worst["rest"] >= rules["min_rest_minutes"]},
-        {"rule": "최대 연속 근무일", "limit": rules["max_consecutive_days"], "actual": worst["run"],
-         "ok": worst["run"] <= rules["max_consecutive_days"]},
         {"rule": "최소 인원", "limit": None, "actual": sum(1 for s in slots if s["assigned"] < s["minimum"]),
          "ok": all(s["assigned"] >= s["minimum"] for s in slots)},
         {"rule": "지정 휴무 요일 근무", "limit": 0, "actual": worst.get("rest_weekday", 0),
          "ok": worst.get("rest_weekday", 0) == 0},
     ]
+    if rules["min_rest_minutes"]:
+        checks.append({"rule": "근무 간 최소 휴식(분)", "limit": rules["min_rest_minutes"], "actual": worst["rest"],
+                       "ok": worst["rest"] is None or worst["rest"] >= rules["min_rest_minutes"]})
+    if rules["max_consecutive_days"]:
+        checks.append({"rule": "최대 연속 근무일", "limit": rules["max_consecutive_days"], "actual": worst["run"],
+                       "ok": worst["run"] <= rules["max_consecutive_days"]})
     if rules["max_daily_minutes"]:
         checks.append({"rule": "1일 최대 실근로(분)", "limit": rules["max_daily_minutes"], "actual": worst["day"],
                        "ok": worst["day"] <= rules["max_daily_minutes"]})

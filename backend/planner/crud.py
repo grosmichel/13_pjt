@@ -1,6 +1,5 @@
 """사업장 안에서 조건을 조회·수정한다. 상태 전이는 전용 API로 분리한다."""
 
-from django.conf import settings
 from django.db import transaction
 from django.db.models import Max, Q
 from django.db.models.deletion import ProtectedError
@@ -213,7 +212,7 @@ def end_policy(request, wid, pk):
         raise Conflict("이미 사용 종료일을 지정한 규정입니다.")
     if end < max(timezone.localdate(), policy.effective_date):
         raise ValidationError("종료일은 오늘과 시행일보다 빠를 수 없습니다.")
-    if policy.constraintrule_set.filter(status__in=("approved", "demo_only"), law_version__isnull=False).exists():
+    if policy.constraintrule_set.filter(status="approved", law_version__isnull=False).exists():
         raise Conflict("승인된 법령 규칙이 연결되어 있어 사용 종료할 수 없습니다.")
     policy.end_date = end
     policy.save(update_fields=["end_date"])
@@ -241,13 +240,9 @@ def approve_rule(request, wid, pk):
         from lawreview.services import verify_workplace_rule
 
         verify_workplace_rule(rule.rule_type, rule.parameters, rule.law_version_id)
-    if settings.APP_MODE == "demo":
-        rule.parameters = {**rule.parameters, "demo_only": True}
-    elif rule.parameters.get("demo_only"):
-        raise Conflict("실험용 규칙은 운영에서 승인할 수 없습니다.")
     rule.status = "approved"
     rule.approved_by = request.user
-    rule.save(update_fields=["status", "approved_by", "parameters"])
+    rule.save(update_fields=["status", "approved_by"])
     return Response(s.RuleSerializer(rule).data)
 
 

@@ -20,14 +20,6 @@ class Horizon(BaseModel):
     end_date: date
 
 
-class LawVersion(BaseModel):
-    """계산에 적용한 법령 버전.
-    confirmed=false(미확정 법령)이면 응답의 demo_only 가 true 가 된다."""
-
-    id: str
-    confirmed: bool = False
-
-
 class BreakTier(BaseModel):
     """휴게 기준 한 단계: 실근로가 work_minutes 이상이면 휴게가 break_minutes 이상이어야 한다."""
 
@@ -37,10 +29,10 @@ class BreakTier(BaseModel):
 
 class Rules(BaseModel):
     """사내·법정 하드 제약 파라미터. 값이 null 이면 엔진 기본값을 쓴다.
-    하드 제약은 어떤 경우에도 완화하지 않는다. approved=false(미승인 규칙)이면 demo_only=true."""
+    하드 제약은 어떤 경우에도 완화하지 않는다."""
 
-    min_rest_minutes: Optional[int] = Field(default=None, ge=0, description="근무 간 최소 휴식(분). 기본 660")
-    max_consecutive_days: Optional[int] = Field(default=None, ge=1, description="최대 연속 근무일. 기본 6")
+    min_rest_minutes: Optional[int] = Field(default=None, ge=0, description="근무 간 최소 휴식(분). null 이면 미적용 (겹치는 근무는 항상 금지)")
+    max_consecutive_days: Optional[int] = Field(default=None, ge=1, description="최대 연속 근무일. null 이면 미적용")
     max_daily_minutes: Optional[int] = Field(
         default=None, gt=0, description="1일 최대 실근로(분). null 이면 미적용. 법령 근거 값은 관리자가 승인한 값을 Django 가 넣어 준다"
     )
@@ -59,7 +51,6 @@ class Rules(BaseModel):
         default=None, ge=0, le=7,
         description="주(월~일)마다 근무하지 않는 날의 최소 일수(주휴일). 주간 근무일 수 <= 7 - 값. null 이면 미적용",
     )
-    approved: bool = Field(default=False, description="규칙 세트가 승인되었는지. false 면 demo_only=true")
 
 
 class ShiftDef(BaseModel):
@@ -127,6 +118,9 @@ class Availability(BaseModel):
     preferred_shift_codes: list[str] = Field(default=[], description="비어 있으면 선호 없음")
     avoided_shift_codes: list[str] = Field(default=[], description="가능하면 피하고 싶은 근무 (교대 회피)")
     prefer_off: bool = Field(default=False, description="가능하면 쉬고 싶은 날 (휴무 선호)")
+    blocked_shift_codes: list[str] = Field(
+        default=[], description="이 날 배정할 수 없는 근무 (특정 교대 불가, 조율할 수 없는 교대 회피). 시간대가 겹치는 다른 근무는 막지 않는다"
+    )
 
 
 class AdjustableLeave(BaseModel):
@@ -137,6 +131,7 @@ class AdjustableLeave(BaseModel):
     emp_id: str
     date: date
     windows: list[TimeWindow]
+    blocked_shift_codes: list[str] = Field(default=[], description="휴가를 옮겨도 배정할 수 없는 근무")
 
 
 class FixedRef(BaseModel):
@@ -166,7 +161,6 @@ class SolveRequest(BaseModel):
     입력 참조 오류(없는 직원·근무 코드, 기간 밖 날짜 등)는 422 로 거절된다."""
 
     mode: Literal["GENERATE", "LEAVE_CHECK", "REPAIR"]
-    law_version: LawVersion
     horizon: Horizon
     rules: Rules = Rules()
     shifts: list[ShiftDef]
@@ -212,9 +206,11 @@ class AssignmentOut(BaseModel):
 
 
 class ShortageOut(BaseModel):
-    """수요를 채우지 못한 (날짜, 근무). missing_count 는 부족 인원,
-    휴게 중 근무군 인원 부족이면 shift_code 는 근무군의 근무 코드를 '+' 로 이은 값이고 required_count 는 최소 재실 인원,
-    missing_role 은 배정되지 못한 필수 자격 (충족되었으면 빈 문자열)."""
+    """채우지 못한 인원 조건. missing_count 는 부족 인원.
+    kind=demand: (날짜, 근무)의 수요 부족. required_count 는 최소 인원, missing_role 은 배정되지 못한 필수 자격
+      (충족되었으면 빈 문자열). 자격만 부족하면 missing_count 는 0 이다.
+    kind=break_coverage: 휴게 중 근무군 재실 부족. shift_code 는 근무군의 근무 코드를 '+' 로 이은 값
+      (근무가 하나면 그 코드), required_count 는 최소 재실 인원, missing_role 은 빈 문자열."""
 
     date: date
     shift_code: str
@@ -222,6 +218,7 @@ class ShortageOut(BaseModel):
     assigned_count: int
     missing_count: int
     missing_role: str
+    kind: Literal["demand", "break_coverage"]
 
 
 class EmployeeSummary(BaseModel):
@@ -286,12 +283,10 @@ class SolveResponse(BaseModel):
       FEASIBLE    해는 찾았지만 시간 한도로 최적성 미증명
       INFEASIBLE  하드 제약(법령·정책)을 지키며 근무표를 완성할 수 없음 (확정 배정 충돌, 근무 유형 휴게 위반, 수요 부족)
                   -> objective=null, assignments=[], 원인은 conflicts(+ shortages), 최선 해결책은 suggestion
-      UNKNOWN     시간 한도 안에 해도 불가능 증명도 못 함
-    demo_only: 법령 미확정 또는 규칙 미승인 입력으로 계산한 결과면 true (운영 적용 금지)."""
+      UNKNOWN     시간 한도 안에 해도 불가능 증명도 못 함"""
 
     mode: Literal["GENERATE", "LEAVE_CHECK", "REPAIR"]
     status: Literal["OPTIMAL", "FEASIBLE", "INFEASIBLE", "UNKNOWN"]
-    demo_only: bool
     objective: Optional[ObjectiveValues]
     assignments: list[AssignmentOut]
     shortages: list[ShortageOut]

@@ -1,2 +1,23 @@
--r backend/requirements.txt
--r backend/requirements-engine.txt
+# 백엔드(Django)와 근무표 엔진(FastAPI, OR-Tools) 의존성
+# 설치: python -m pip install -r requirements.txt
+
+# ---- Django
+asgiref==3.14.0
+django==5.2.20
+djangorestframework==3.18.3
+python-dotenv==1.2.4
+requests==2.34.2
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22
+urllib3==2.8.1
+sqlparse==0.6.1
+
+# ---- 근무표 엔진
+fastapi==0.168.3
+uvicorn==0.58.0
+ortools==9.15.6755
+httpx==0.29.0
+
+# ---- MySQL 을 쓸 때만 주석을 해제합니다 (DB_ENGINE=mysql)
+# mysqlclient==2.3.2

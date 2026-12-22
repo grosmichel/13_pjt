@@ -1,4 +1,3 @@
-from django.conf import settings
 from django.contrib import auth
 from django.contrib.auth.models import Group
 from django.contrib.auth.password_validation import validate_password
@@ -117,8 +116,6 @@ class Site(serializers.ModelSerializer):
 def profile(user):
     return dict(
         Signup(user).data,
-        mode=settings.APP_MODE,
-        mock=settings.AI_MOCK,
         law_reviewer=user.is_staff,
         account_type="employee" if user.is_employee_account() else "manager",
     )

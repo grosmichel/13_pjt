@@ -176,10 +176,15 @@
       "type": "object"
     },
     "ObjectiveValues": {
-      "description": "목표값 (작을수록 좋음). GENERATE 는 D -> T -> P -> F -> O 순으로 사전식 최소화한다.\nD: 최소 부족 = 최소 인원 부족 수 + 필수 자격자 부재 슬롯 수 + 휴게 중 근무군 재실 부족 수\nT: 권장 부족 = 권장 인원이 최소보다 큰 슬롯에서 권장 인원까지 모자란 인원 수\nP: 선호 위반 = 선호 외 근무, 회피 근무, 휴무 선호일 근무로 배정된 건수\nF: 공평성 = 직원 간 총 실근로 분의 (최댓값 - 최솟값)\nO: 권장 초과 = 권장 인원을 넘긴 배정 수 (수요가 없는 슬롯의 배정 포함)",
+      "description": "목표값 (작을수록 좋음). GENERATE 는 D -> T -> P -> F -> O 순으로 사전식 최소화한다.\nbaseline 이 있으면(REPAIR·LEAVE_CHECK) D -> C -> T -> P -> F -> O 순이다.\nD: 최소 부족 = 최소 인원 부족 수 + 필수 자격자 부재 슬롯 수 + 휴게 중 근무군 재실 부족 수\nC: 변경 수 = baseline 에서 빠진 배정 수 + baseline 에 없던 새 배정 수 (baseline 이 없으면 0)\nT: 권장 부족 = 권장 인원이 최소보다 큰 슬롯에서 권장 인원까지 모자란 인원 수\nP: 선호 위반 = 선호 외 근무, 회피 근무, 휴무 선호일 근무로 배정된 건수\nF: 공평성 = 직원 간 총 실근로 분의 (최댓값 - 최솟값)\nO: 권장 초과 = 권장 인원을 넘긴 배정 수 (수요가 없는 슬롯의 배정 포함)",
       "properties": {
         "D": {
           "title": "D",
+          "type": "integer"
+        },
+        "C": {
+          "default": 0,
+          "title": "C",
           "type": "integer"
         },
         "T": {
@@ -265,7 +270,7 @@
       "type": "object"
     },
     "ShortageOut": {
-      "description": "수요를 채우지 못한 (날짜, 근무). missing_count 는 부족 인원,\n휴게 중 근무군 인원 부족이면 shift_code 는 근무군의 근무 코드를 '+' 로 이은 값이고 required_count 는 최소 재실 인원,\nmissing_role 은 배정되지 못한 필수 자격 (충족되었으면 빈 문자열).",
+      "description": "채우지 못한 인원 조건. missing_count 는 부족 인원.\nkind=demand: (날짜, 근무)의 수요 부족. required_count 는 최소 인원, missing_role 은 배정되지 못한 필수 자격\n  (충족되었으면 빈 문자열). 자격만 부족하면 missing_count 는 0 이다.\nkind=break_coverage: 휴게 중 근무군 재실 부족. shift_code 는 근무군의 근무 코드를 '+' 로 이은 값\n  (근무가 하나면 그 코드), required_count 는 최소 재실 인원, missing_role 은 빈 문자열.",
       "properties": {
         "date": {
           "format": "date",
@@ -291,6 +296,14 @@
         "missing_role": {
           "title": "Missing Role",
           "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "demand",
+            "break_coverage"
+          ],
+          "title": "Kind",
+          "type": "string"
         }
       },
       "required": [
@@ -299,7 +312,8 @@
         "required_count",
         "assigned_count",
         "missing_count",
-        "missing_role"
+        "missing_role",
+        "kind"
       ],
       "title": "ShortageOut",
       "type": "object"
@@ -381,7 +395,7 @@
       "type": "object"
     }
   },
-  "description": "POST /internal/v1/solve 응답 본문.\nstatus:\n  OPTIMAL     모든 목표 단계에서 최적이 증명됨\n  FEASIBLE    해는 찾았지만 시간 한도로 최적성 미증명\n  INFEASIBLE  하드 제약(법령·정책)을 지키며 근무표를 완성할 수 없음 (확정 배정 충돌, 근무 유형 휴게 위반, 수요 부족)\n              -> objective=null, assignments=[], 원인은 conflicts(+ shortages), 최선 해결책은 suggestion\n  UNKNOWN     시간 한도 안에 해도 불가능 증명도 못 함\ndemo_only: 법령 미확정 또는 규칙 미승인 입력으로 계산한 결과면 true (운영 적용 금지).",
+  "description": "POST /internal/v1/solve 응답 본문.\nstatus:\n  OPTIMAL     모든 목표 단계에서 최적이 증명됨\n  FEASIBLE    해는 찾았지만 시간 한도로 최적성 미증명\n  INFEASIBLE  하드 제약(법령·정책)을 지키며 근무표를 완성할 수 없음 (확정 배정 충돌, 근무 유형 휴게 위반, 수요 부족)\n              -> objective=null, assignments=[], 원인은 conflicts(+ shortages), 최선 해결책은 suggestion\n  UNKNOWN     시간 한도 안에 해도 불가능 증명도 못 함",
   "properties": {
     "mode": {
       "enum": [
@@ -401,10 +415,6 @@
       ],
       "title": "Status",
       "type": "string"
-    },
-    "demo_only": {
-      "title": "Demo Only",
-      "type": "boolean"
     },
     "objective": {
       "anyOf": [
@@ -475,7 +485,6 @@
   "required": [
     "mode",
     "status",
-    "demo_only",
     "objective",
     "assignments",
     "shortages",

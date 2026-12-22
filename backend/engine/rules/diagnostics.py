@@ -17,6 +17,11 @@ def fixed_ref(idx, key):
     return {"date": idx["dates"][d].isoformat(), "emp_id": idx["employees"][e]["emp_id"], "shift_code": code}
 
 
+def who(emp_id):
+    """메시지 속 직원 표기. 엔진 입력에는 이름이 없으므로 EMP<직원 ID>로 쓰고 웹 화면이 이름으로 바꾼다."""
+    return f"EMP{emp_id}"
+
+
 def make_conflict(constraint, emp_id, refs, actual, limit, message):
     return {
         "constraint": constraint,
@@ -52,7 +57,7 @@ def check_one_shift_per_day(idx):
             codes = ", ".join(k[2] for k in keys)
             conflicts.append(make_conflict(
                 "ONE_SHIFT_PER_DAY", emp_id, [fixed_ref(idx, k) for k in keys], len(keys), 1,
-                f"{emp_id} 의 {idx['dates'][d].isoformat()} 에 확정 근무가 {len(keys)}건({codes})입니다 (1인 1일 1근무).",
+                f"{who(emp_id)}의 {idx['dates'][d].isoformat()} 고정된 근무가 {len(keys)}건({codes})입니다 (1인 1일 1근무).",
             ))
     return conflicts
 
@@ -67,7 +72,7 @@ def check_weekly_minutes(idx):
             emp_id = idx["employees"][e]["emp_id"]
             conflicts.append(make_conflict(
                 "WEEKLY_MINUTES", emp_id, [fixed_ref(idx, k) for k in keys], total, limit,
-                f"{emp_id} 의 {week} 주 확정 근로시간이 {total}분으로 최대 {limit}분을 초과합니다.",
+                f"{who(emp_id)}의 {week} 주 고정된 근무 시간이 {total}분으로 최대 {limit}분을 초과합니다.",
             ))
     return conflicts
 
@@ -75,13 +80,13 @@ def check_weekly_minutes(idx):
 # 3) 최소 휴식
 def check_min_rest(idx):
     conflicts = []
-    min_rest = idx["rules"]["min_rest_minutes"]
+    min_rest = idx["rules"]["min_rest_minutes"] or 0
     for k1, k2, rest in rest_violations(idx, group_fixed(idx, "emp_day")):
         emp_id = idx["employees"][k1[0]]["emp_id"]
         conflicts.append(make_conflict(
             "MIN_REST", emp_id, [fixed_ref(idx, k1), fixed_ref(idx, k2)], rest, min_rest,
-            f"{emp_id} 의 {idx['dates'][k1[1]].isoformat()} {k1[2]} → {idx['dates'][k2[1]].isoformat()} {k2[2]} "
-            f"확정 근무 사이 휴식이 {rest}분으로 최소 {min_rest}분 미만입니다.",
+            f"{who(emp_id)}의 {idx['dates'][k1[1]].isoformat()} {k1[2]} → {idx['dates'][k2[1]].isoformat()} {k2[2]} "
+            f"고정된 근무 사이 휴식이 {rest}분으로 최소 {min_rest}분 미만입니다.",
         ))
     return conflicts
 
@@ -90,6 +95,8 @@ def check_min_rest(idx):
 def check_max_consecutive_days(idx):
     conflicts = []
     limit = idx["rules"]["max_consecutive_days"]
+    if not limit:
+        return conflicts
     for e, keys in group_fixed(idx, "emp").items():
         days = sorted({k[1] for k in keys})
         run = [days[0]]
@@ -107,7 +114,7 @@ def check_max_consecutive_days(idx):
                 run_keys = [k for k in keys if run[0] <= k[1] <= run[-1]]
                 conflicts.append(make_conflict(
                     "MAX_CONSECUTIVE_DAYS", emp_id, [fixed_ref(idx, k) for k in run_keys], len(run), limit,
-                    f"{emp_id} 의 {idx['dates'][run[0]].isoformat()}~{idx['dates'][run[-1]].isoformat()} 확정 근무가 "
+                    f"{who(emp_id)}의 {idx['dates'][run[0]].isoformat()}~{idx['dates'][run[-1]].isoformat()} 고정된 근무가 "
                     f"{len(run)}일 연속으로 최대 {limit}일을 초과합니다.",
                 ))
     return conflicts
@@ -125,7 +132,7 @@ def check_max_daily_minutes(idx):
             emp_id = idx["employees"][key[0]]["emp_id"]
             conflicts.append(make_conflict(
                 "MAX_DAILY_MINUTES", emp_id, [fixed_ref(idx, key)], worked, limit,
-                f"{emp_id} 의 {idx['dates'][key[1]].isoformat()} 확정 근무 {key[2]} 실근로 {worked}분이 "
+                f"{who(emp_id)}의 {idx['dates'][key[1]].isoformat()} 고정된 근무 {key[2]} 실근로 {worked}분이 "
                 f"1일 최대 {limit}분을 초과합니다.",
             ))
     return conflicts
@@ -144,7 +151,7 @@ def check_weekly_rest(idx):
             emp_id = idx["employees"][e]["emp_id"]
             conflicts.append(make_conflict(
                 "WEEKLY_REST", emp_id, [fixed_ref(idx, k) for k in keys], days, limit,
-                f"{emp_id} 의 {week} 주 확정 근무일이 {days}일로 주휴일 {days_off}일을 보장하는 최대 {limit}일을 초과합니다.",
+                f"{who(emp_id)}의 {week} 주 고정된 근무일이 {days}일로 주휴일 {days_off}일을 보장하는 최대 {limit}일을 초과합니다.",
             ))
     return conflicts
 
@@ -159,7 +166,7 @@ def check_rest_weekday(idx):
             emp_id = idx["employees"][e]["emp_id"]
             conflicts.append(make_conflict(
                 "REST_WEEKDAY", emp_id, [fixed_ref(idx, key)], weekday, weekday,
-                f"{emp_id} 의 {idx['dates'][d].isoformat()} 은 지정 휴무 요일인데 확정 근무 {code} 가 있습니다.",
+                f"{who(emp_id)}의 {idx['dates'][d].isoformat()}은 지정 휴무 요일인데 고정된 근무 {code}이(가) 있습니다.",
             ))
     return conflicts
 

@@ -12,8 +12,8 @@ __pycache__/
 node_modules/
 dist/
 /data/
+# v4 원본에서 변환한 fixture(import_v4_data --fixture fixtures/...)와 업로드·정적 파일
 /backend/fixtures/
-/backend/planner/fixtures/workspace.json
 /backend/media/
 /backend/staticfiles/
 *.zip

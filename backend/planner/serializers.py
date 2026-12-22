@@ -8,6 +8,8 @@ from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from . import models as m
+from engine.rules.catalog import SOFT_RULES, fixed_mismatch, int_params
+
 from .validators import HARD_RULE_FIELDS, shift_minutes
 
 
@@ -39,10 +41,11 @@ class MembershipSerializer(ScopedSerializer):
     user_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
     role = serializers.ChoiceField(choices=("employee", "manager"))
     is_active = serializers.BooleanField(default=True)
+    username = serializers.CharField(source="user.username", read_only=True)
 
     class Meta:
         model = m.Membership
-        fields = ("id", "user_id", "role", "is_active")
+        fields = ("id", "user_id", "username", "role", "is_active")
         validators = []
 
     def validate(self, data):
@@ -429,9 +432,7 @@ class RuleSerializer(ScopedSerializer):
             raise ValidationError("독립 검증기에서 지원하지 않는 필수 규칙입니다.")
         if priority == "hard" and self.current(data, "relaxable"):
             raise ValidationError("필수 규칙은 완화할 수 없습니다.")
-        if priority == "soft" and (
-            law_id or kind not in ("PREFERENCE", "FAIRNESS")
-        ):
+        if priority == "soft" and (law_id or kind not in SOFT_RULES):
             raise ValidationError(
                 "법령 또는 필수 규칙을 선택 조건으로 등록할 수 없습니다."
             )
@@ -441,27 +442,14 @@ class RuleSerializer(ScopedSerializer):
     def check_parameters(self, kind, args):
         if set(args) - HARD_RULE_FIELDS.get(kind, set()):
             raise ValidationError("지원하지 않는 규칙 매개변수가 있습니다.")
-        if (
-            args.get("week_start", "MON") != "MON"
-            or type(args.get("max", 1)) is not int
-            or args.get("max", 1) != 1
-            or args.get("waiver_supported", False) is not False
-        ):
+        if kind in HARD_RULE_FIELDS and fixed_mismatch(kind, args):
             raise ValidationError(
                 "주 시작 요일, 일일 교대 횟수 또는 휴게 예외 설정을 확인하세요."
             )
-        numeric = {
-            "DAILY_MAX": ("minutes",),
-            "WEEKLY_MAX": ("minutes",),
-            "MIN_REST": ("minutes",),
-            "MAX_CONSECUTIVE_DAYS": ("days",),
-            "WEEKLY_REST": ("min_days_off",),
-            "BREAK_COVERAGE": ("minimum_present_by_family",),
-            "BREAK_MIN": ("at_240_minutes", "at_480_minutes"),
-        }
-        for key in numeric.get(kind, ()):
+        # 매개변수 형식과 범위는 engine/rules/catalog.py 의 정의를 따른다.
+        for key, minimum, maximum in int_params(kind) if kind in HARD_RULE_FIELDS else ():
             value = args.get(key)
-            if type(value) is not int or value < 0 or (key == "days" and not value):
+            if type(value) is not int or value < minimum or (maximum is not None and value > maximum):
                 raise ValidationError(
                     {"parameters": f"{key}의 정수 범위를 확인하세요."}
                 )
@@ -524,6 +512,8 @@ class ScheduleSerializer(ScopedSerializer):
             raise ValidationError("이력 조회가 가능한 날짜를 입력하세요.")
         if data["start_date"] > data["end_date"]:
             raise ValidationError("근무표 기간을 확인하세요.")
+        if (data["end_date"] - data["start_date"]).days >= 31:
+            raise ValidationError("근무표 기간은 최대 31일입니다.")
         if m.Schedule.objects.filter(
             workplace=self.workplace,
             start_date__lte=data["end_date"],
