@@ -1,6 +1,7 @@
 """근무표 버전, 조율 및 동의 REST API. 외부 호출은 트랜잭션 밖에서만 한다."""
 
-from datetime import datetime, timedelta
+from calendar import monthrange
+from datetime import date, datetime, time, timedelta
 
 from django.conf import settings
 from django.db import transaction
@@ -8,13 +9,14 @@ from django.db.models import F, Max, OuterRef, Prefetch, Q, Subquery
 from django.shortcuts import get_object_or_404
 from django.urls import path
 from django.utils import timezone
+from django.views.decorators.cache import never_cache
 from rest_framework import serializers
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from .common import Conflict, Pages, bump, member, page
+from .common import Conflict, Pages, bump, member, page, version_for_work_date
 from .models import (
     AdjustmentProposal,
     AdjustmentRequest,
@@ -25,6 +27,7 @@ from .models import (
     ConstraintRule,
     LawVersion,
     LeaveRequest,
+    LeaveReview,
     Schedule,
     ScheduleVersion,
     ShiftAssignment,
@@ -95,6 +98,8 @@ def replay(w, ticket):
             ]:
                 raise Conflict("다른 요청에 사용한 request_id입니다.")
             if model == ScheduleVersion:
+                if saved.status == "discarded":
+                    raise Conflict("이 요청의 결과는 삭제된 버전입니다.")
                 if saved.metrics.get("adjustment_id"):
                     return Response(
                         adjustment_data(
@@ -264,21 +269,155 @@ def versions(request, wid, sid):
     )
     pager = Pages()
     items = pager.paginate_queryset(
-        s.scheduleversion_set.order_by("-version_number"), request
+        s.scheduleversion_set.exclude(status="discarded").order_by("-version_number"), request
     )
     return pager.get_paginated_response([version_data(v) for v in items])
+
+
+def review_references(value, version_id):
+    if isinstance(value, dict):
+        return any(
+            (key in {"version_id", "base_version_id", "draft_version_id"} and item == version_id)
+            or review_references(item, version_id)
+            for key, item in value.items()
+        )
+    return isinstance(value, list) and any(review_references(item, version_id) for item in value)
+
+
+@api_view(["DELETE"])
+@transaction.atomic
+def discard_version(request, wid, sid, vid):
+    member(request, wid, manager=True)
+    site = guard(request, wid)
+    check_revision(request, site)
+    version = get_object_or_404(
+        ScheduleVersion.objects.select_for_update(), pk=vid, schedule_id=sid,
+        schedule__workplace=site,
+    )
+    if version.status == "discarded":
+        return Response(status=204)
+    if version.status not in ("draft", "failed") or version.solver_status == "NOT_RUN":
+        raise Conflict("확정 이력과 시연 원본은 보관해야 합니다.")
+    if ScheduleVersion.objects.filter(parent_version=version).exists() or AdjustmentRequest.objects.filter(base_version=version).exists():
+        raise Conflict("다른 버전이나 조율이 이 버전을 참조하고 있습니다.")
+    reviews = LeaveReview.objects.filter(request__employee__workplace=site).values_list(
+        "analysis_result", flat=True
+    ).iterator()
+    if any(review_references(result, vid) for result in reviews):
+        raise Conflict("휴가 검토가 이 버전을 참조하고 있습니다.")
+    version.status = "discarded"
+    version.save(update_fields=["status"])
+    return Response(status=204)
+
+
+@never_cache
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def my_calendar(request, wid):
+    membership = member(request, wid)
+    field = serializers.DateField()
+    default_month = timezone.localdate().replace(day=1).isoformat()
+    first = field.run_validation(request.query_params.get("month", default_month))
+    if first.day != 1 or not 1001 <= first.year <= 9998:
+        raise ValidationError("월 시작일을 입력하세요.")
+    last = date(first.year, first.month, monthrange(first.year, first.month)[1])
+    employee = Employee.objects.filter(
+        workplace_id=wid, membership=membership, is_active=True
+    ).first()
+    if employee is None:
+        return Response({"assignments": [], "periods": [], "leaves": [], "shifts": []})
+    published = ScheduleVersion.objects.filter(
+        schedule__workplace_id=wid, status="confirmed",
+        schedule__start_date__lte=last, schedule__end_date__gte=first,
+    ).order_by("-pk")
+    versions = {}
+    for pk, schedule_id, start, end, snapshot, parent_id in published.values_list(
+        "id", "schedule_id", "schedule__start_date", "schedule__end_date", "input_snapshot",
+        "parent_version_id",
+    ):
+        versions.setdefault(schedule_id, (pk, start, end, snapshot, parent_id))
+    contracts = list(EmploymentContract.objects.filter(
+        employee=employee, effective_from__lte=last,
+    ).filter(Q(effective_to__isnull=True) | Q(effective_to__gte=first)).values_list(
+        "effective_from", "effective_to",
+    ))
+    covered_days = set()
+    current_by_day = {}
+    parent_by_day = {}
+    for pk, start, end, _, parent_id in versions.values():
+        for offset in range((min(end, last) - max(start, first)).days + 1):
+            day = max(start, first) + timedelta(days=offset)
+            if day not in current_by_day:
+                current_by_day[day] = pk
+                if parent_id:
+                    parent_by_day[day] = parent_id
+    for pk, start, end, snapshot, _ in versions.values():
+        if "employees" in snapshot and not any(row["id"] == employee.id for row in snapshot["employees"]):
+            continue
+        for effective_from, effective_to in contracts:
+            covered_start = max(start, first, effective_from)
+            covered_end = min(end, last, effective_to or last)
+            for offset in range((covered_end - covered_start).days + 1):
+                day = covered_start + timedelta(days=offset)
+                if current_by_day.get(day) == pk:
+                    covered_days.add(day)
+    periods = []
+    for day in sorted(covered_days):
+        if periods and periods[-1]["end"] + timedelta(days=1) == day:
+            periods[-1]["end"] = day
+        else:
+            periods.append({"start": day, "end": day})
+    candidates = ShiftAssignment.objects.filter(
+        employee=employee, shift__workplace_id=wid, version_id__in=set(current_by_day.values()),
+        work_date__range=(first, last),
+    ).select_related("shift").order_by("work_date")
+    rows = [row for row in candidates if current_by_day.get(row.work_date) == row.version_id]
+    current_shifts = {row.work_date: row.shift_id for row in rows}
+    previous_shifts = {
+        day: shift_id
+        for day, version_id, shift_id in ShiftAssignment.objects.filter(
+            employee=employee, shift__workplace_id=wid, version__status="superseded",
+            version__schedule__workplace_id=wid, version_id__in=set(parent_by_day.values()),
+            work_date__range=(first, last),
+        ).values_list("work_date", "version_id", "shift_id")
+        if parent_by_day.get(day) == version_id
+    }
+    start = timezone.make_aware(datetime.combine(first, time.min))
+    end = timezone.make_aware(datetime.combine(last + timedelta(days=1), time.min))
+    leaves = LeaveRequest.objects.filter(
+        employee=employee, status__in=["approved", "pending"], start_at__lt=end, end_at__gt=start,
+    ).order_by("start_at").values("start_at", "end_at", "status")
+    result = {
+        "assignments": assignment_data(rows),
+        "periods": periods,
+        "leaves": list(leaves),
+        "shifts": list({
+            row.shift_id: {"id": row.shift_id, "code": row.shift.code,
+                           "start_time": row.shift.start_time, "end_time": row.shift.end_time,
+                           "cross_midnight": row.shift.cross_midnight, "break_minutes": row.shift.break_minutes}
+            for row in rows
+        }.values()),
+    }
+    if parent_by_day:
+        result["changed_dates"] = [
+            day for day in parent_by_day if current_shifts.get(day) != previous_shifts.get(day)
+        ]
+    return Response(result)
 
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def mine(request, wid):
     m = member(request, wid)
+    current = ScheduleVersion.objects.filter(
+        schedule__workplace_id=wid, status="confirmed",
+    )
     qs = ShiftAssignment.objects.filter(
         employee__membership=m,
         employee__workplace_id=wid,
         employee__is_active=True,
         version__schedule__workplace_id=wid,
-        version__status="confirmed",
+        version_id=version_for_work_date(current),
     )
     pager = Pages()
     items = pager.paginate_queryset(
@@ -295,6 +434,15 @@ def save_version(s, data, response, ticket, parent=None, manual=None):
     snapshot = {
         k: data[k] for k in ("verified_rules", "law_versions", "company_policies")
     }
+    if data["law_versions"]:
+        from lawreview.services import verify_workplace_rule
+
+        snapshot["law_review"] = {
+            str(r["id"]): verify_workplace_rule(
+                r["rule_type"], r["parameters"], r["law_version_id"], s.start_date, s.end_date
+            )
+            for r in data["verified_rules"] if r["law_version_id"]
+        }
     score.update(
         manual_history=(
             parent.metrics.get("manual_history", []) if parent else (manual or [])
@@ -309,6 +457,7 @@ def save_version(s, data, response, ticket, parent=None, manual=None):
     )
     if response.get("solver_contract") == "engine":
         score["solver_contract"] = "engine"
+        score["engine_diagnostics"] = response["engine_diagnostics"]
     version = ScheduleVersion.objects.create(
         schedule=s,
         version_number=last + 1,
@@ -345,6 +494,12 @@ def publish(v, request, wid):
         or not v.metrics.get("demo_only")
     ):
         raise Conflict("모의·미검증·실패 결과는 확정할 수 없습니다.")
+    if ScheduleVersion.objects.filter(
+        schedule__workplace_id=wid, status="confirmed",
+        schedule__start_date__lte=v.schedule.end_date,
+        schedule__end_date__gte=v.schedule.start_date,
+    ).exclude(schedule_id=v.schedule_id).exists():
+        raise Conflict("같은 기간에 다른 확정 근무표가 있습니다. 기존 근무표에서 조율하세요.")
     assignments = assignment_rows(v.shiftassignment_set.all())
     if digest(assignments) != v.metrics.get("result_hash"):
         raise Conflict("배정이 변경되었습니다.")
@@ -1158,10 +1313,12 @@ urlpatterns = [
     path("planning-summary/", planning_summary),
     path("schedule-options/", schedule_options),
     path("schedules/<int:sid>/versions/", versions),
+    path("schedules/<int:sid>/versions/<int:vid>/", discard_version),
     path("schedules/<int:sid>/planning-history/", planning_history),
     path("schedules/<int:sid>/generate/", generate),
     path("schedules/<int:sid>/versions/<int:vid>/confirm/", confirm),
     path("my-schedule/", mine),
+    path("my-calendar/", my_calendar),
     path("adjustments/", adjustments),
     path("adjustments/<int:aid>/", detail),
     path("adjustments/<int:aid>/calculate/", calculate),

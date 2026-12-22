@@ -19,7 +19,7 @@ const pages = [
   ['/account', '계정 설정', Account, 'global'],
   ['/join', '사업장 초대', JoinWorkplace, 'entry'],
   ['/workplaces', '사업장 선택', Workplaces, 'global'],
-  ['/dashboard', '대시보드', Dashboard],
+  ['/dashboard', '대시보드', Dashboard, 'manager'],
   ['/schedules', '근무표', Schedules, 'manager'],
   ['/schedules/create', '근무표 생성', Schedules, 'manager'],
   ['/schedules/:id', '근무표 상세', Schedules, 'manager'],
@@ -40,6 +40,9 @@ const pages = [
   ['/community', '커뮤니티', Community, 'global'],
   ['/community/create', '게시글 작성', Community, 'global'],
   ['/community/:id', '게시글 상세', Community, 'global'],
+  ['/workplace-board', '근무 공지와 소통', Community],
+  ['/workplace-board/create', '게시글 작성', Community],
+  ['/workplace-board/:id', '게시글 상세', Community],
 ]
 export const router = createRouter({
   history: createWebHistory(),
@@ -58,5 +61,5 @@ router.beforeEach((to) => {
   if (!s.user) return '/login'
   if (role === 'global') return true
   if (!s.workplace) return '/workplaces'
-  if (role && s.workplace.role !== role) return '/dashboard'
+  if (role && s.workplace.role !== role) return s.manager ? '/dashboard' : '/my-schedule'
 })

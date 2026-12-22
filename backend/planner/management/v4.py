@@ -38,7 +38,11 @@ def columns(model):
             for f in fields
             if f.column in ("id", "username", "email", "password", "is_active")
         ]
-    return {f.column: f for f in fields}
+    # 게시판의 사업장 범위와 유형은 원본 v4 이후에 추가되었다.
+    return {
+        f.column: f for f in fields
+        if model._meta.db_table != "post" or f.column not in {"workplace_id", "category"}
+    }
 
 
 def check_expression(condition):

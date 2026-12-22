@@ -1,15 +1,19 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 const props = defineProps({
   assignments: Array,
   people: Array,
   shifts: Array,
+  demands: Array,
   start: String,
   end: String,
 })
 const focus = ref(props.start),
-  mode = ref('week'),
-  person = ref(null)
+  mode = ref('month'),
+  person = ref(null),
+  shiftFilter = ref(null)
+const grid = ref(null)
+let resizeObserver
 const iso = (date) => date.toISOString().slice(0, 10)
 function setFocus(day) {
   focus.value = !day || day < props.start ? props.start : day > props.end ? props.end : day
@@ -31,6 +35,21 @@ function changeFocus(event) {
   setFocus(event.target.value)
   event.target.value = focus.value
 }
+function showFocus() {
+  const region = grid.value
+  const cell = region?.querySelector('[data-day="' + focus.value + '"]')
+  if (!cell) return
+  const start = region.querySelector('thead th').getBoundingClientRect().right
+  const end = region.getBoundingClientRect().right
+  const date = cell.getBoundingClientRect()
+  if (date.left < start - 1 || date.right > end) region.scrollLeft += date.left - start
+}
+watch([focus, mode], showFocus, { flush: 'post' })
+onMounted(() => {
+  resizeObserver = new ResizeObserver(showFocus)
+  resizeObserver.observe(grid.value)
+})
+onBeforeUnmount(() => resizeObserver?.disconnect())
 const days = computed(() => {
   const day = focus.value || props.start
   const week = mode.value === 'week'
@@ -47,7 +66,10 @@ const table = computed(() => {
   return props.people
     .filter((p) => !person.value || person.value === p.id)
     .map((p) => {
-      const shifts = days.value.map((d) => cells.get(p.id + '-' + d))
+      const shifts = days.value.map((d) => {
+        const row = cells.get(p.id + '-' + d)
+        return !shiftFilter.value || row?.shift_id === shiftFilter.value ? row : undefined
+      })
       return {
         id: p.id,
         name: p.name,
@@ -56,49 +78,84 @@ const table = computed(() => {
       }
     })
 })
+const dailyCounts = computed(() => days.value.map((_, index) =>
+  table.value.filter((row) => row.shifts[index] && !row.shifts[index].leave_conflict).length,
+))
+const shortages = computed(() => {
+  const counts = new Map()
+  const missing = new Map()
+  for (const assignment of props.assignments) {
+    if (assignment.leave_conflict) continue
+    const key = assignment.work_date + '|' + assignment.shift_id
+    counts.set(key, (counts.get(key) || 0) + 1)
+  }
+  for (const demand of props.demands) {
+    if (shiftFilter.value && demand.shift_id !== shiftFilter.value) continue
+    const actual = counts.get(demand.work_date + '|' + demand.shift_id) || 0
+    const gap = Math.max(0, demand.minimum_staff - actual)
+    if (gap) missing.set(demand.work_date, (missing.get(demand.work_date) || 0) + gap)
+  }
+  return missing
+})
 const within = (day) => day >= props.start && day <= props.end
 const dayName = (date) => '일월화수목금토'[new Date(date).getUTCDay()]
-const palette = ['#dcecff', '#d7f5ef', '#fff0ce', '#f2e4ff', '#fcdfe4', '#d4f4fd']
-const color = (id) => palette[(id - 1) % palette.length]
+const palette = ['blue', 'green', 'amber', 'violet', 'red', 'cyan']
+function shiftColors(id) {
+  const tone = palette[(id - 1) % palette.length]
+  return { backgroundColor: 'var(--' + tone + '-soft)', color: 'var(--' + tone + '-ink)' }
+}
 </script>
 <template>
-  <article class="card stack">
-    <div class="row">
+  <article class="card stack schedule-grid">
+    <div class="row grid-heading">
       <h2>근무 배정</h2>
-      <select v-if="people.length > 1" v-model="person" aria-label="직원 보기">
-        <option :value="null">전체 직원</option>
-        <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }}</option>
-      </select>
       <div class="segments push">
         <button :aria-pressed="mode === 'week'" :class="{ secondary: mode !== 'week' }" @click="mode = 'week'">주간</button>
         <button :aria-pressed="mode === 'month'" :class="{ secondary: mode !== 'month' }" @click="mode = 'month'">월간</button>
       </div>
     </div>
-    <div class="row">
-      <button class="secondary" :disabled="days[0] <= start || !focus" @click="move(-1)">
-        이전
-      </button>
-      <input aria-label="기준일" type="date" :value="focus" :min="start" :max="end" @change="changeFocus" />
-      <button class="secondary" :disabled="days.at(-1) >= end || !focus" @click="move(1)">
-        다음
-      </button>
-      <span class="muted">조회 범위 {{ start }} ~ {{ end }}</span>
+    <div class="row grid-toolbar">
+      <div class="row date-navigation">
+        <button class="secondary" :disabled="days[0] <= start || !focus" @click="move(-1)">이전</button>
+        <input aria-label="기준일" type="date" :value="focus" :min="start" :max="end" @change="changeFocus" />
+        <button class="secondary" :disabled="days.at(-1) >= end || !focus" @click="move(1)">다음</button>
+      </div>
+      <div class="row grid-filters">
+        <select v-if="people.length > 1" v-model="person" aria-label="직원 보기">
+          <option :value="null">전체 직원</option>
+          <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }}</option>
+        </select>
+        <select v-model="shiftFilter" aria-label="교대 보기">
+          <option :value="null">전체 교대</option>
+          <option v-for="shift in shifts" :key="shift.id" :value="shift.id">{{ shift.code }}</option>
+        </select>
+      </div>
     </div>
-    <div class="scroll" tabindex="0" role="region" aria-label="직원별 근무 배정표">
+    <div ref="grid" class="scroll" tabindex="0" role="region" aria-label="직원별 근무 배정표">
       <table>
         <thead>
           <tr>
             <th scope="col">직원</th>
-            <th v-for="d in days" :key="d" scope="col">{{ d.slice(5) }} {{ dayName(d) }}</th>
+            <th v-for="d in days" :key="d" scope="col" :data-day="d">{{ d.slice(5) }} {{ dayName(d) }}</th>
             <th scope="col">근로분</th>
           </tr>
         </thead>
         <tbody>
+          <tr>
+            <th scope="row">배정 인원</th>
+            <td v-for="(count, index) in dailyCounts" :key="days[index]">
+              {{ within(days[index]) ? count : '' }}
+              <small v-if="within(days[index]) && shortages.has(days[index])" class="warn">
+                부족 {{ shortages.get(days[index]) }}
+              </small>
+            </td>
+            <td></td>
+          </tr>
           <tr v-for="p in table" :key="p.id">
             <th scope="row">{{ p.name }}</th>
             <td v-for="(a, i) in p.shifts" :key="days[i]">
               <span v-if="a?.leave_conflict" class="warn">휴가 충돌</span>
-              <span v-else-if="a" class="chip" :style="{ background: color(a.shift_id) }">{{
+              <span v-else-if="a" class="chip" :style="shiftColors(a.shift_id)">{{
                 a.code
               }}</span>
               <small v-else>{{ within(days[i]) ? '—' : '' }}</small>
@@ -111,17 +168,28 @@ const color = (id) => palette[(id - 1) % palette.length]
       </table>
     </div>
     <div class="row">
-      <span v-for="s in shifts" :key="s.id" class="chip" :style="{ background: color(s.id) }"
+      <span v-for="s in shifts" :key="s.id" class="chip" :style="shiftColors(s.id)"
         >{{ s.code }} · {{ s.start_time.slice(0, 5) }}~{{ s.cross_midnight ? '익일 ' : ''
         }}{{ s.end_time.slice(0, 5) }} · {{ s.working_minutes }}분</span
       >
     </div>
     <p class="muted">
-      — 배정 없음 · 합계는 표시 기간에 시작한 교대 기준이며 승인 휴가와 충돌한 교대는 제외합니다.
+      {{ start }} ~ {{ end }} · — 배정 없음 · 근로분 합계는 표시 기간에 시작한 교대 기준이며 승인 휴가와 충돌한 교대는 제외합니다.
     </p>
   </article>
 </template>
 <style scoped>
+.schedule-grid { gap: 12px; }
+.grid-toolbar {
+  justify-content: space-between;
+  align-items: stretch;
+  background: var(--raised);
+  border-radius: 10px;
+  padding: 9px;
+}
+.date-navigation, .grid-filters { gap: 6px; }
+.grid-filters select { max-width: 210px; }
+.date-navigation input { max-width: 155px; }
 th:first-child {
   position: sticky;
   left: 0;
@@ -131,7 +199,7 @@ thead th:first-child {
   z-index: 2;
 }
 tbody th {
-  background: #f8fafe;
+  background: var(--panel);
 }
 thead th:not(:first-child) {
   text-align: center;
@@ -146,5 +214,9 @@ td {
   display: inline-block;
   font-size: 13px;
   font-weight: 600;
+}
+@media (max-width: 480px) {
+  .grid-toolbar :is(button, select, input) { padding-inline: 7px; font-size: 13px; }
+  .grid-filters select { max-width: 175px; }
 }
 </style>

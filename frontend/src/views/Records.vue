@@ -3,6 +3,7 @@ import { ref, computed, onMounted } from 'vue'
 import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import Feedback from '../components/Feedback.vue'
 import State from '../components/State.vue'
+import LawReview from '../components/LawReview.vue'
 import { useWork } from '../work'
 import { titles, fields } from '../records'
 import { api, list } from '../api'
@@ -37,6 +38,7 @@ const editable = computed(
     (tab.value !== 'contracts' || employee.value),
 )
 const mutable = computed(() => editable.value && !['company-policies', 'rules'].includes(tab.value))
+const canReviewLaws = computed(() => store.manager && store.user.law_reviewer)
 const columns = computed(() =>
   fields[tab.value].filter(([key]) => key !== 'employee_id' || store.manager),
 )
@@ -193,6 +195,7 @@ function display(value, type) {
 <template>
   <div class="stack">
     <Feedback :busy :error :note />
+    <LawReview v-if="route.path === '/policies' && canReviewLaws" />
     <div class="segments" v-if="tabs.length > 1">
       <button
         :disabled="busy"
@@ -294,7 +297,16 @@ function display(value, type) {
           <button type="button" class="secondary" :disabled="busy" @click="invite = null">초대 취소</button>
         </div>
       </form>
-      <p v-if="!filtered.length && !busy" class="muted">
+      <p v-if="tab === 'law-versions' && !canReviewLaws" class="muted">
+        이 계정은 법령 원문을 조회할 수 있습니다. 공식 원문 갱신은 법령 검토 담당자에게 요청하세요.
+      </p>
+      <div v-if="!filtered.length && !busy && !error && tab === 'law-versions' && !records.length" class="stack">
+        <p>저장된 법령 원문이 없습니다.</p>
+        <p v-if="canReviewLaws" class="muted">
+          위의 법령 검토에서 현행 법령 갱신을 선택하세요.
+        </p>
+      </div>
+      <p v-else-if="!filtered.length && !busy" class="muted">
         표시할 {{ titles[tab] }} 내역이 없습니다.
       </p>
       <div class="scroll" tabindex="0" role="region" :aria-label="titles[tab] + ' 목록'" v-else>
@@ -374,7 +386,7 @@ td button + button {
 td:last-child:has(button) {
   position: sticky;
   right: 0;
-  background: #fff;
+  background: var(--panel);
   box-shadow: -1px 0 #e2e8f3;
 }
 th:last-child {

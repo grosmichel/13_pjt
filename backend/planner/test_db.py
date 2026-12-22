@@ -46,7 +46,7 @@ def test_migrated_tables():
             assert all(c.name in constraints for c in meta.constraints)
             for constraint in constraints.values():
                 foreign += bool(constraint["foreign_key"])
-    assert foreign == 43
+    assert foreign == 44  # 원본 43개와 게시글의 사업장 FK
 
 
 def test_negative_and_duplicate_protected_and_cascading():

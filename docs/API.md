@@ -1,5 +1,9 @@
 # 웹 API
 
+## 사업장 게시판
+
+기존 `posts/`의 조회·작성·상세·댓글은 공개 게시판을 대상으로 한다. 동일 구조를 `workplaces/{wid}/posts/`에 추가했다. 소속 검사는 목록·게시글·댓글 요청에 모두 적용한다. `category` 기본값은 `discussion`이며 `notice` 작성과 변경에는 현재 사업장 관리자 자격이 필요하다. 수정·삭제는 기존 작성자 제한을 따른다. 본문에 사업장이나 작성자 ID가 들어와도 URL에서 확인한 사업장과 세션 작성자를 사용한다.
+
 모든 경로의 시작은 `/api/v1/`이며 마지막 슬래시를 포함한다. 로그인 세션과 JSON 객체를 사용한다. GET auth/csrf/에서 쿠키를 받고 쓰기 요청에는 현재 csrftoken 값을 X-CSRFToken 헤더로 보낸다. 로그인 시 토큰이 회전한다. 브라우저에서 본인 계정 번호는 헤더의 사용자 이름으로 확인한다.
 
 목록은 별도 표시가 없으면 count, next, previous, results 형태다. page는 1부터, page_size는 기본 20, 최대 100이다. 오류는 code, message, details로 반환한다. 입력 400, 세션·CSRF·역할 403, 범위 밖 404, 잘못된 메서드 405, 상태·입력 변경 409, 내부 응답 오류 502, 연결 실패 503, 시간 초과 504를 구분한다. 실패 후 최신 상태를 확인하고 같은 명령을 재전송할 때는 기존 request_id와 입력을 유지한다.
@@ -19,6 +23,7 @@
 | GET, POST | workplaces/ | 소속 목록 또는 name, industry, headcount, work_system으로 생성. 최초 사용자가 관리자 |
 | GET, PATCH | workplaces/{wid}/ | 소속 조회, 관리자만 expected_revision과 변경 필드 전송 |
 | GET | workplaces/{wid}/schedules/{sid}/planning-history/ | 관리자만 사용. 시작 전 7일 범위와 해당 사업장 확정표의 직원·날짜, 직접 보완 가능 여부 |
+| GET | workplaces/{wid}/employees/{eid}/availability/ | 관리자만 사용. start_date, end_date로 최대 31일 조회. 등록 계약·교대 수요·근무 요청·승인 휴가·확정 배정에 따른 날짜별 교대 후보 |
 | POST | workplaces/{wid}/invitations/ | 관리자만 사용. employee_id, email. SMTP 전송 요청 성공 202, 메일 설정 또는 전송 실패 503 |
 | GET | workplaces/{wid}/data/ | 관리자용 건수, 변경 번호, 현재 계약 누락, 최근 휴가 신청 시각, 교대별 집계 |
 | POST | workplaces/{wid}/data/employees/preview/ | 관리자만 사용. csv 문자열을 검사하고 정규화한 rows와 revision 반환 |
@@ -67,3 +72,8 @@ event_type은 initial, absence, leave, repair다. absence의 event_parameters에
 ## 조율 조회 시 휴가 상태
 
 휴가 조율의 목록·요약·상세에는 연결된 실제 신청 상태 leave_status와 계산이 막힌 경우의 안내 calculation_blocked_reason이 포함된다. 승인 전 조율 표시가 없는 기존 요청에 대기 휴가가 연결돼 있으면 신청 확인 링크를 표시한다. 같은 사업장의 상태가 맞지 않는 요청은 외부 호출 전에 409를 반환한다. 다른 사업장의 신청은 조회 범위에 포함하지 않는다. 명시적인 review_pending 경로는 기존의 대기 휴가 검사를 유지한다.
+# 근무표 버전과 개인 달력
+
+- `DELETE /api/v1/workplaces/{wid}/schedules/{sid}/versions/{vid}/`는 같은 사업장 관리자가 JSON `expected_revision`을 보낼 때 사용할 수 있다. 삭제 가능한 초안·실패 버전은 목록에서 제외하고 204를 반환한다. 확정·이전 확정·시연 원본·휴가 또는 조율에서 참조하는 버전은 409로 보호한다. 기존 계산 요청 식별자로 폐기 버전을 다시 받을 수 없다.
+- `GET /api/v1/workplaces/{wid}/my-calendar/?month=2027-01-01`은 서울 시간 기준의 월 시작일을 받는다. 현재 계정과 연결된 활성 직원에 대해 확정 배정, 적용 기간, 본인 승인·대기 휴가, 해당 배정의 교대 정보를 반환한다. 개인 응답 캐시는 금지한다.
+

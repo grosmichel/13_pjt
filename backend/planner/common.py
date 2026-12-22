@@ -1,7 +1,7 @@
 from datetime import datetime, time, timedelta
 
 from django.db import IntegrityError
-from django.db.models import F
+from django.db.models import Case, F, OuterRef, Subquery, When
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -15,6 +15,16 @@ def leave_date_window(first_day, last_day):
     start = timezone.make_aware(datetime.combine(first_day, time.min))
     end = timezone.make_aware(datetime.combine(last_day + timedelta(days=1), time.min))
     return {"end_at__gte": start, "start_at__lt": end}
+
+
+def version_for_work_date(candidates):
+    """배정 유무와 관계없이 그 날짜에 적용할 버전을 고른다."""
+    return Subquery(candidates.filter(
+        schedule__start_date__lte=OuterRef("work_date"),
+        schedule__end_date__gte=OuterRef("work_date"),
+    ).order_by(
+        Case(When(status="confirmed", then=0), default=1), "-pk",
+    ).values("id")[:1])
 
 
 class Conflict(APIException):

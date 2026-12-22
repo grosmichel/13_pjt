@@ -41,6 +41,15 @@ def engine_rules(rules):
             key, parameter, combine = RULE_FIELDS[kind]
             value = parameters[parameter]
             result[key] = combine(result.get(key, value), value)
+        elif kind == "BREAK_MIN" and rule.get("law_version_id"):
+            existing = {tier["work_minutes"]: tier["break_minutes"] for tier in result.get("break_tiers", [])}
+            result["break_tiers"] = [
+                {"work_minutes": threshold, "break_minutes": max(
+                    existing.get(threshold, 0), parameters[f"at_{threshold}_minutes"],
+                )}
+                for threshold in (240, 480)
+                if max(existing.get(threshold, 0), parameters[f"at_{threshold}_minutes"]) > 0
+            ]
         elif kind == "MIN_STAFF" or (kind == "ONE_SHIFT_PER_DAY" and parameters.get("max", 1) == 1):
             continue
         else:
@@ -132,7 +141,10 @@ def to_engine_request(data):
         })
     return {
         "mode": "GENERATE",
-        "law_version": {"id": "web-demo", "confirmed": False},
+        "law_version": {
+            "id": ",".join(str(row["id"]) for row in data["law_versions"]) or "web-demo",
+            "confirmed": False,
+        },
         "horizon": {"start_date": first, "end_date": last},
         "rules": rules,
         "employees": employees,
@@ -152,6 +164,45 @@ def to_engine_request(data):
     }
 
 
+def engine_diagnostics(data, raw, shift_ids):
+    demands = {
+        (row["work_date"], row["shift_id"]): row["minimum_staff"]
+        for row in data["demands"]
+    }
+    shortages = []
+    seen = set()
+    for row in raw.get("shortages", []):
+        day, shift_id = row["date"], shift_ids[row["shift_code"]]
+        key = day, shift_id
+        required, assigned, missing = (
+            row["required_count"], row["assigned_count"], row["missing_count"],
+        )
+        if (
+            key in seen or key not in demands
+            or any(type(count) is not int or count < 0 for count in (required, assigned, missing))
+            or required != demands[key] or not 0 < missing == required - assigned
+            or row.get("missing_role")
+        ):
+            raise ValueError("Invalid engine shortage")
+        seen.add(key)
+        shortages.append({
+            "work_date": day, "shift_id": shift_id,
+            "required": required, "assigned": assigned, "missing": missing,
+        })
+    suggestion = raw.get("suggestion")
+    if suggestion is None:
+        return {"shortages": shortages}
+    if raw["status"] != "INFEASIBLE" or suggestion["status"] not in ("OPTIMAL", "FEASIBLE"):
+        raise ValueError("Invalid engine suggestion")
+    counts = {}
+    for field in ("released_assignments", "extra_assignments", "shift_adjustments"):
+        items = suggestion.get(field, [])
+        if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+            raise ValueError("Invalid engine suggestion")
+        counts[field] = len(items)
+    return {"shortages": shortages, "suggestion_counts": counts}
+
+
 def from_engine_response(data, raw, echo):
     """로컬 엔진에서 받은 배정 행을 업무 ID로 변환한다."""
     if not isinstance(raw, dict) or raw.get("mode") != "GENERATE" or raw.get("demo_only") is not True:
@@ -162,6 +213,7 @@ def from_engine_response(data, raw, echo):
     if (
         status not in ("OPTIMAL", "FEASIBLE", "UNKNOWN", "INFEASIBLE")
         or not isinstance(assignments, list) or not isinstance(conflicts, list)
+        or not isinstance(raw.get("shortages", []), list)
         or (status in ("UNKNOWN", "INFEASIBLE") and assignments)
     ):
         raise ValueError("Invalid engine response")
@@ -174,6 +226,7 @@ def from_engine_response(data, raw, echo):
         mock=False,
         solver_run=True,
         solver_contract="engine",
+        engine_diagnostics=engine_diagnostics(data, raw, shift_ids),
         status=status,
         assignments=[
             {"employee_id": staff[a["emp_id"]], "work_date": a["date"], "shift_id": shift_ids[a["shift_code"]]}

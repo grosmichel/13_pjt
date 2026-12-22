@@ -8,7 +8,7 @@ from django.shortcuts import get_object_or_404
 from django.urls import path
 from rest_framework import serializers, status
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.exceptions import MethodNotAllowed, ValidationError
+from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
@@ -187,8 +187,14 @@ def approve_rule(request, wid, pk):
     bump(request, wid)
     member(request, wid, manager=True)
     rule = get_object_or_404(m.ConstraintRule, workplace_id=wid, pk=pk)
+    if rule.law_version_id and not request.user.is_staff:
+        raise PermissionDenied("법령 검토 담당자만 법령 제약을 승인할 수 있습니다.")
     if rule.status != "pending":
         raise Conflict("검토 대기 중인 규칙만 승인할 수 있습니다.")
+    if rule.law_version_id:
+        from lawreview.services import verify_workplace_rule
+
+        verify_workplace_rule(rule.rule_type, rule.parameters, rule.law_version_id)
     if settings.APP_MODE == "demo":
         rule.parameters = {**rule.parameters, "demo_only": True}
     elif rule.parameters.get("demo_only"):

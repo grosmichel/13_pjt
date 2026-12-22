@@ -6,6 +6,9 @@ import { api, explain } from '../api'
 import Feedback from '../components/Feedback.vue'
 import State from '../components/State.vue'
 import ScheduleGrid from '../components/ScheduleGrid.vue'
+import EmployeeAvailability from '../components/EmployeeAvailability.vue'
+import PersonalCalendar from '../components/PersonalCalendar.vue'
+import WorkplaceUpdates from '../components/WorkplaceUpdates.vue'
 const route = useRoute(),
   router = useRouter(),
   id = Number(route.params.id)
@@ -13,9 +16,7 @@ const { store, busy, error, note, run, rows, write, base } = useWork()
 const schedules = ref([]),
   versions = ref([]),
   people = ref([]),
-  shifts = ref([]),
-  mine = ref([]),
-  leaves = ref([])
+  shifts = ref([])
 const dates = ref({}),
   selected = ref(null),
   checks = ref({})
@@ -35,7 +36,8 @@ const staffing = computed(() => {
   }
   let target = 0,
     filled = 0,
-    short = 0
+    short = 0,
+    excess = 0
   for (const row of demands.value) {
     if (row.work_date < schedule.value.start_date || row.work_date > schedule.value.end_date)
       continue
@@ -43,8 +45,19 @@ const staffing = computed(() => {
     target += row.target_staff
     filled += Math.min(row.target_staff, actual)
     short += Math.max(row.minimum_staff - actual, 0)
+    excess += Math.max(actual - row.target_staff, 0)
   }
-  return target ? { target, filled, short, rate: ((filled * 100) / target).toFixed(1) } : null
+  return target ? { target, filled, short, excess, rate: ((filled * 100) / target).toFixed(1) } : null
+})
+const engineDiagnostics = computed(() => v.value?.metrics.engine_diagnostics)
+const engineSuggestions = computed(() => {
+  const counts = engineDiagnostics.value?.suggestion_counts
+  if (!counts) return []
+  return [
+    ['고정 배정 해제 검토', counts.released_assignments],
+    ['추가 근무 요청 검토', counts.extra_assignments],
+    ['교대 휴게시간 수정 검토', counts.shift_adjustments],
+  ].filter(([, count]) => count > 0)
 })
 const differences = computed(() => {
   const other = versions.value.find((x) => x.id === compare.value)
@@ -61,20 +74,15 @@ const differences = computed(() => {
     })
     .sort((a, b) => a[0].localeCompare(b[0]))
 })
-const assignments = computed(() => (store.manager ? v.value?.assignments || [] : mine.value))
-const range = computed(() => {
-  if (store.manager) return [schedule.value.start_date, schedule.value.end_date]
-  const days = mine.value.map((a) => a.work_date).sort()
-  return [days[0], days.at(-1)]
-})
+const assignments = computed(() => v.value?.assignments || [])
+const versionLabels = {
+  confirmed: '확정', draft: '계산 초안', failed: '계산 실패', superseded: '이전 확정', invalidated: '재검증 필요',
+}
 const available = computed(() =>
   people.value.filter((e) => e.is_active || assignments.value.some((a) => a.employee_id === e.id)),
 )
 async function load() {
-  if (!store.manager) {
-    mine.value = await rows('my-schedule/')
-    leaves.value = (await rows('leaves/')).filter((l) => l.status === 'approved')
-  } else {
+  if (store.manager) {
     schedules.value = await rows('schedules/')
     if (id) {
       if (!schedule.value) throw Error('근무표를 찾을 수 없습니다.')
@@ -110,7 +118,7 @@ async function load() {
   }
 }
 const initialFailure = ref(window.history.state?.generationError || '')
-onMounted(() => run(load))
+onMounted(() => { if (store.manager) run(load, window.history.state?.scheduleNotice || '') })
 function create() {
   run(async () => {
     const s = await write('schedules/', dates.value)
@@ -129,11 +137,30 @@ function create() {
   })
 }
 function removeDraft() {
-  if (!confirm('이 근무표를 삭제할까요? 모든 버전, 배정, 조율·동의 기록이 함께 삭제되며 되돌릴 수 없습니다.')) return
+  if (!confirm('아직 버전이 없는 이 기간을 삭제할까요?')) return
   run(async () => {
     await write('schedules/' + id + '/', {}, 'delete')
     await router.replace('/schedules')
   })
+}
+function removeVersion() {
+  const version = v.value
+  if (!version || !confirm('v' + version.version_number + ' 버전을 폐기할까요? 이 버전은 목록에서 숨겨지고 배정 기록은 보관됩니다.')) return
+  run(async () => {
+    await write('schedules/' + id + '/versions/' + version.id + '/', {}, 'delete')
+    compare.value = null
+    versions.value = versions.value.filter((item) => item.id !== version.id)
+    selected.value = versions.value.find((item) => item.status === 'confirmed')?.id ??
+      versions.value[0]?.id
+    const query = { ...route.query }
+    if (selected.value) query.version = selected.value
+    else delete query.version
+    if (Number(route.query.version) === version.id) {
+      await router.replace({ query, state: { scheduleNotice: '선택한 버전을 폐기했습니다.' } })
+    } else {
+      await load()
+    }
+  }, '선택한 버전을 폐기했습니다.')
 }
 function calculate(publish) {
   if (publish && !confirm('이 버전을 확정할까요? 확정 후 변경에는 새 조율이 필요합니다.')) return
@@ -173,22 +200,25 @@ function calculate(publish) {
   <div class="stack">
     <Feedback :busy :error :note />
     <template v-if="route.path === '/schedules'">
-      <div class="row">
-        <p class="muted">기간을 선택하면 배정과 버전 이력을 확인할 수 있습니다.</p>
+      <div class="row list-heading">
+        <h2>등록된 기간 <small>{{ schedules.length }}건</small></h2>
         <router-link to="/schedules/create" class="button push">+ 근무표 생성</router-link>
       </div>
       <p v-if="!schedules.length && !busy" class="card">등록한 근무표가 없습니다.</p>
-      <router-link v-for="s in schedules" :key="s.id" :to="'/schedules/' + s.id" class="card row">
-        <strong>{{ s.start_date }} ~ {{ s.end_date }}</strong
-        ><State :value="s.status" /><span class="push">상세 보기 →</span>
-      </router-link>
+      <div v-if="schedules.length" class="card period-list">
+        <router-link v-for="s in schedules" :key="s.id" :to="'/schedules/' + s.id" class="row period">
+          <strong>{{ s.start_date }} ~ {{ s.end_date }}</strong>
+          <State :value="s.status" />
+          <span class="push">상세 보기 →</span>
+        </router-link>
+      </div>
     </template>
     <template v-else-if="store.manager">
       <form class="card stack" v-if="!id" @submit.prevent="create">
         <h2>생성할 근무 기간</h2>
         <p v-if="store.user.mock" class="warn">이 사업장에서는 가상 충돌과 조율을 시연합니다.</p>
         <p v-else>기간을 선택하면 AI가 등록된 직원의 계약과 근무 가능 조건을 확인해 자동으로 배정합니다.</p>
-        <div class="row">
+        <div class="row dates">
           <label>시작일<input type="date" required v-model="dates.start_date" /></label>
           <label
             >종료일<input type="date" required v-model="dates.end_date" :min="dates.start_date"
@@ -196,6 +226,13 @@ function calculate(publish) {
           <button :disabled="busy">{{ busy ? '처리 중…' : store.user.mock ? '모의 근무표 생성' : '근무표 생성' }}</button>
         </div>
       </form>
+      <EmployeeAvailability
+        v-if="people.length && !id"
+        :base="base"
+        :people="people"
+        :start-date="schedule?.start_date || dates.start_date"
+        :end-date="schedule?.end_date || dates.end_date"
+      />
       <details v-if="!id" class="card">
         <summary>계산에 사용되는 등록 현황</summary>
         <div class="row">
@@ -209,8 +246,12 @@ function calculate(publish) {
         <div class="row">
           <h2>{{ schedule.start_date }} ~ {{ schedule.end_date }}</h2>
           <State :value="schedule.status" />
-          <button v-if="!error" class="danger" :disabled="busy" @click="removeDraft">
-            근무표 삭제
+          <button
+            v-if="!busy && !error && !versions.length && schedule.status === 'draft'"
+            class="danger"
+            @click="removeDraft"
+          >
+            초안 삭제
           </button>
           <button
             v-if="!versions.some((item) => item.status === 'confirmed')"
@@ -221,44 +262,13 @@ function calculate(publish) {
             {{ store.user.mock ? '모의 계산 요청' : '새 버전 계산' }}
           </button>
         </div>
-        <ol v-if="!busy" class="row schedule-steps" aria-label="선택한 근무표 버전의 진행 상태">
-          <li>기간 등록 · 완료</li>
-          <li>계산 · {{ !v || v.solver_status === 'NOT_RUN' ? '시작 전' : v.solver_status === 'INFEASIBLE' ? '충돌' : v.solver_status === 'UNKNOWN' ? '재시도 가능' : '결과 수신' }}</li>
-          <li v-if="v?.solver_status === 'INFEASIBLE'">조건 조율 · 대안 확인</li>
-          <li v-else-if="v?.status === 'invalidated'">입력 변경 · 재검증 필요</li>
-          <li v-else>확정 · {{ v?.status === 'confirmed' ? '완료' : v?.finalizable ? '관리자 선택 대기' : v?.mock && v.solver_status !== 'NOT_RUN' ? '모의 결과 확정 불가' : '대기' }}</li>
-        </ol>
-        <details v-if="historyPreview && !versions.some((item) => item.status === 'confirmed')">
-          <summary>이전 근무 이력 · 확정표 {{ historyPreview.assignments.length }}건<span v-if="history.length"> · 직접 입력 {{ history.length }}건</span></summary>
-          <p class="muted">{{ historyPreview.start_date }} ~ {{ historyPreview.end_date }}</p>
-          <template v-if="historyPreview.manual_supported">
-            <p class="muted">기존 확정표의 배정은 자동으로 가져옵니다. 이전 7일에 빠진 근무가 있을 때만 추가하세요.</p>
-            <div class="row" v-for="(h, i) in history" :key="i">
-              <select aria-label="이력 직원" v-model="h.employee_id">
-                <option :value="null" disabled>직원 선택</option>
-                <option v-for="e in people.filter((x) => x.is_active)" :key="e.id" :value="e.id">{{ e.name }}</option>
-              </select>
-              <input aria-label="이력 근무일" type="date" v-model="h.work_date" :min="historyPreview.start_date" :max="historyPreview.end_date" />
-              <select aria-label="이력 교대" v-model="h.shift_id">
-                <option :value="null" disabled>교대 선택</option>
-                <option v-for="s in shifts" :key="s.id" :value="s.id">{{ s.code }}</option>
-              </select>
-              <button class="secondary" @click="history.splice(i, 1)">제외</button>
-            </div>
-            <button class="secondary" :disabled="busy || !people.some((e) => e.is_active) || !shifts.length"
-              @click="history.push({ employee_id: null, shift_id: null, work_date: '' })">
-              누락 이력 추가
-            </button>
-          </template>
-          <p v-else class="muted">현재 연결된 엔진은 선택 기간 안의 배정을 계산합니다. 이전 근무 이력이 필요한 계산은 지원 범위 확인이 필요합니다.</p>
-        </details>
-        <div class="row" v-if="v">
+        <div class="row version-controls" v-if="v">
           <select v-model="selected" aria-label="근무표 버전">
             <option v-for="item in versions" :key="item.id" :value="item.id">
-              v{{ item.version_number }} (#{{ item.id }}) · {{ item.solver_status }}
+              v{{ item.version_number }} · {{ versionLabels[item.status] || item.status }}
             </option>
           </select>
-          <State :value="v.status" />
+          <State v-if="v.status !== schedule.status" :value="v.status" />
           <span class="badge">{{
             v.solver_status === 'NOT_RUN'
               ? '합성 기준표 · 계산 미실행'
@@ -271,6 +281,8 @@ function calculate(publish) {
           <button v-if="v.finalizable" :disabled="busy" @click="calculate(true)">
             {{ v.demo_only ? '실험용 확정' : '확정' }}
           </button>
+          <button v-if="['draft', 'failed', 'invalidated'].includes(v.status) && v.solver_status !== 'NOT_RUN'"
+            class="secondary" :disabled="busy" @click="removeVersion">버전 폐기</button>
           <router-link
             class="button push"
             v-if="
@@ -300,63 +312,27 @@ function calculate(publish) {
           <p v-if="v.metrics.solver_contract === 'engine'" class="warn">
             팀장 엔진에서 생성한 실험용 초안입니다. 배정을 검토할 수 있으며 확정은 제한됩니다.
           </p>
+          <p v-if="v.status === 'invalidated'" class="warn">입력이 변경되었습니다. 근무표를 다시 계산하세요.</p>
           <p v-if="v.solver_status === 'UNKNOWN'" class="warn">
             제한 시간 내 판정하지 못했습니다. 조건을 확인하고 다시 계산하세요.
           </p>
           <p v-if="v.solver_status === 'INFEASIBLE'" class="warn">
             현재 조건을 모두 만족하는 배정이 없습니다. 충돌 근거를 확인하고 선택 조건을 조율하세요.
           </p>
-          <div v-if="v.metrics.conflicts?.length">
-            <strong>조건 충돌</strong>
-            <pre>{{ v.metrics.conflicts }}</pre>
-          </div>
           <p v-if="staffing" class="muted">
             교대별 목표 충족률 {{ staffing.rate }}% ({{ staffing.filled }} / {{ staffing.target }})
             · 최소 인원 부족 합계 {{ staffing.short }}명 · 현재 수요 기준, 승인 휴가 충돌 제외
+            <span v-if="staffing.excess"> · 목표 초과 {{ staffing.excess }}명</span>
           </p>
           <p v-else-if="v.metrics.coverage_percent != null">
             목표 인력 충족률 {{ v.metrics.coverage_percent }}% · 목표 미달 {{ v.metrics.D }}명
           </p>
-          <details
-            v-if="
-              v.assignments.length &&
-              versions.some((x) => x.id !== selected && x.assignments.length)
-            "
-          >
-            <summary>이전 배정과 비교</summary>
-            <select aria-label="비교 버전" v-model="compare">
-              <option :value="null">기준 버전 선택</option>
-              <option
-                v-for="b in versions.filter((x) => x.id !== selected && x.assignments.length)"
-                :value="b.id"
-                :key="b.id"
-              >
-                v{{ b.version_number }} · {{ b.solver_status }}
-              </option>
-            </select>
-            <p v-if="compare && compare !== selected">
-              기준 → 현재 · 변경 {{ differences.length }}건
-            </p>
-            <p v-for="row in differences" :key="row.join('|')">
-              {{ row[0] }} · {{ row[1] }} · {{ row[2] }} → {{ row[3] }}
-            </p>
-          </details>
-          <details>
-            <summary>검증 지표</summary>
-            <pre>{{ v.metrics }}</pre>
-          </details>
         </template>
       </article>
     </template>
     <template v-else>
-      <p v-if="!mine.length && !busy" class="card">
-        확정된 배정이 없습니다. 합성 기준표와 모의 계산 결과는 개인 근무표에 표시되지 않습니다.
-      </p>
-      <p v-if="mine.some((a) => a.demo_only)" class="warn">실험용 배정이 포함되어 있습니다.</p>
-      <p v-for="l in leaves" :key="l.id" class="card">
-        승인 휴가 · {{ l.start_at.slice(0, 16).replace('T', ' ') }} ~
-        {{ l.end_at.slice(0, 16).replace('T', ' ') }}
-      </p>
+      <PersonalCalendar :base="base" />
+      <WorkplaceUpdates :base="base" />
     </template>
     <p v-if="assignments.some((a) => a.needs_repair || a.leave_conflict)" class="warn">
       승인 휴가와 배정을 다시 조율해야 합니다. 충돌 표시가 있는 교대는 정상 근무로 안내되지
@@ -368,8 +344,119 @@ function calculate(publish) {
       :assignments
       :people="available"
       :shifts
-      :start="range[0]"
-      :end="range[1]"
+      :demands
+      :start="schedule.start_date"
+      :end="schedule.end_date"
     />
+    <template v-if="store.manager && schedule">
+      <div class="schedule-support">
+        <details v-if="engineDiagnostics?.shortages.length || engineSuggestions.length" class="card" open>
+          <summary>계산 서버의 부족 인원과 검토 제안</summary>
+          <ul v-if="engineDiagnostics.shortages.length">
+            <li v-for="row in engineDiagnostics.shortages" :key="row.work_date + ':' + row.shift_id">
+              {{ row.work_date }} · {{ shifts.find((shift) => shift.id === row.shift_id)?.code || row.shift_id }}
+              · 필요 {{ row.required }}명 / 배정 가능 {{ row.assigned }}명 · 부족 {{ row.missing }}명
+            </li>
+          </ul>
+          <ul v-if="engineSuggestions.length">
+            <li v-for="[label, count] in engineSuggestions" :key="label">{{ label }} {{ count }}건</li>
+          </ul>
+          <p v-if="engineSuggestions.length" class="muted">근무 조건을 검토한 뒤 새로 계산하세요.</p>
+        </details>
+        <details v-if="v?.metrics.conflicts?.length" class="card" open>
+          <summary>조건 충돌</summary>
+          <pre>{{ v.metrics.conflicts }}</pre>
+        </details>
+        <details
+          v-if="v?.assignments.length && versions.some((x) => x.id !== selected && x.assignments.length)"
+          class="card"
+        >
+          <summary>이전 배정과 비교</summary>
+          <select aria-label="비교 버전" v-model="compare">
+            <option :value="null">기준 버전 선택</option>
+            <option
+              v-for="b in versions.filter((x) => x.id !== selected && x.assignments.length)"
+              :value="b.id"
+              :key="b.id"
+            >
+              v{{ b.version_number }} · {{ b.solver_status }}
+            </option>
+          </select>
+          <p v-if="compare && compare !== selected">
+            기준 → 현재 · 변경 {{ differences.length }}건
+          </p>
+          <p v-for="row in differences" :key="row.join('|')">
+            {{ row[0] }} · {{ row[1] }} · {{ row[2] }} → {{ row[3] }}
+          </p>
+        </details>
+        <details v-if="v" class="card">
+          <summary>검증 지표</summary>
+          <pre>{{ v.metrics }}</pre>
+        </details>
+        <EmployeeAvailability
+          v-if="people.length"
+          :base="base"
+          :people="people"
+          :start-date="schedule.start_date"
+          :end-date="schedule.end_date"
+        />
+        <details class="card" v-if="historyPreview && !versions.some((item) => item.status === 'confirmed')">
+          <summary>이전 근무 이력 · 확정표 {{ historyPreview.assignments.length }}건<span v-if="history.length"> · 직접 입력 {{ history.length }}건</span></summary>
+          <p class="muted">{{ historyPreview.start_date }} ~ {{ historyPreview.end_date }}</p>
+          <template v-if="historyPreview.manual_supported">
+            <p class="muted">기존 확정표의 배정은 자동으로 가져옵니다. 이전 7일에 빠진 근무가 있을 때만 추가하세요.</p>
+            <div class="row" v-for="(h, i) in history" :key="i">
+              <select aria-label="이력 직원" v-model="h.employee_id">
+                <option :value="null" disabled>직원 선택</option>
+                <option v-for="e in people.filter((x) => x.is_active)" :key="e.id" :value="e.id">{{ e.name }}</option>
+              </select>
+              <input aria-label="이력 근무일" type="date" v-model="h.work_date" :min="historyPreview.start_date" :max="historyPreview.end_date" />
+              <select aria-label="이력 교대" v-model="h.shift_id">
+                <option :value="null" disabled>교대 선택</option>
+                <option v-for="s in shifts" :key="s.id" :value="s.id">{{ s.code }}</option>
+              </select>
+              <button class="secondary" @click="history.splice(i, 1)">제외</button>
+            </div>
+            <button class="secondary" :disabled="busy || !people.some((e) => e.is_active) || !shifts.length"
+              @click="history.push({ employee_id: null, shift_id: null, work_date: '' })">
+              누락 이력 추가
+            </button>
+          </template>
+          <p v-else class="muted">현재 연결된 엔진은 선택 기간 안의 배정을 계산합니다. 이전 근무 이력이 필요한 계산은 지원 범위 확인이 필요합니다.</p>
+        </details>
+      </div>
+    </template>
   </div>
 </template>
+<style scoped>
+.list-heading small { margin-left: 6px; }
+.period-list { padding: 0; }
+.period {
+  padding: 14px clamp(12px, 2vw, 22px);
+  color: var(--navy);
+}
+.period + .period { border-top: 1px solid var(--line); }
+.period:hover { background: var(--hover); text-decoration: none; }
+.period:first-child { border-radius: 15px 15px 0 0; }
+.period:last-child { border-radius: 0 0 15px 15px; }
+.period:only-child { border-radius: inherit; }
+.period .push { color: var(--blue); font-size: 13px; }
+.dates { align-items: end; }
+.version-controls {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.schedule-support {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.schedule-support details { min-width: 0; padding: 14px 18px; }
+.schedule-support details[open] { grid-column: 1 / -1; }
+@media (max-width: 640px) {
+  .schedule-support { grid-template-columns: minmax(0, 1fr); }
+  .dates label { flex: 1 1 110px; }
+  .dates > button { flex: 1 0 100%; }
+}
+</style>
