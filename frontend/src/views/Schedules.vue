@@ -227,14 +227,13 @@ function calculate(publish) {
     <template v-else-if="store.manager">
       <form class="card stack" v-if="!id" @submit.prevent="create">
         <h2>생성할 근무 기간</h2>
-        <p v-if="store.user.mock" class="warn">이 사업장에서는 가상 충돌과 조율을 시연합니다.</p>
-        <p v-else>기간을 선택하면 AI가 등록된 직원의 계약과 근무 가능 조건을 확인해 자동으로 배정합니다.</p>
+        <p>기간을 선택하면 AI가 등록된 직원의 계약과 근무 가능 조건을 확인해 자동으로 배정합니다.</p>
         <div class="row">
           <label>시작일<input type="date" required v-model="dates.start_date" /></label>
           <label
             >종료일<input type="date" required v-model="dates.end_date" :min="dates.start_date"
           /></label>
-          <button :disabled="busy">{{ busy ? '처리 중…' : store.user.mock ? '모의 근무표 생성' : '근무표 생성' }}</button>
+          <button :disabled="busy">{{ busy ? '처리 중…' : '근무표 생성' }}</button>
         </div>
       </form>
       <details v-if="!id" class="card">
@@ -259,7 +258,7 @@ function calculate(publish) {
             :disabled="busy"
             @click="calculate(false)"
           >
-            {{ store.user.mock ? '모의 계산 요청' : '새 버전 계산' }}
+            새 버전 계산
           </button>
         </div>
         <ol v-if="!busy" class="row schedule-steps" aria-label="선택한 근무표 버전의 진행 상태">
@@ -267,7 +266,7 @@ function calculate(publish) {
           <li>계산 · {{ !v || v.solver_status === 'NOT_RUN' ? '시작 전' : v.solver_status === 'INFEASIBLE' ? '충돌' : v.solver_status === 'UNKNOWN' ? '재시도 가능' : '결과 수신' }}</li>
           <li v-if="v?.solver_status === 'INFEASIBLE'">조건 조율 · 대안 확인</li>
           <li v-else-if="v?.status === 'invalidated'">입력 변경 · 재검증 필요</li>
-          <li v-else>확정 · {{ v?.status === 'confirmed' ? '완료' : v?.finalizable ? '관리자 선택 대기' : v?.mock && v.solver_status !== 'NOT_RUN' ? '모의 결과 확정 불가' : '대기' }}</li>
+          <li v-else>확정 · {{ v?.status === 'confirmed' ? '완료' : v?.finalizable ? '관리자 선택 대기' : '대기' }}</li>
         </ol>
         <details v-if="historyPreview && !versions.some((item) => item.status === 'confirmed')">
           <summary>이전 근무 이력 · 확정표 {{ historyPreview.assignments.length }}건<span v-if="history.length"> · 직접 입력 {{ history.length }}건</span></summary>
@@ -291,7 +290,6 @@ function calculate(publish) {
               누락 이력 추가
             </button>
           </template>
-          <p v-else class="muted">현재 연결된 엔진은 선택 기간 안의 배정을 계산합니다. 이전 근무 이력이 필요한 계산은 지원 범위 확인이 필요합니다.</p>
         </details>
         <div class="row" v-if="v">
           <select v-model="selected" aria-label="근무표 버전">
@@ -303,11 +301,9 @@ function calculate(publish) {
           <span class="badge">{{
             v.solver_status === 'NOT_RUN'
               ? '합성 기준표 · 계산 미실행'
-              : v.mock
-                ? '모의 결과 · 확정 불가'
-                : v.demo_only
-                  ? '실험 결과'
-                  : '운영 결과'
+              : v.demo_only
+                ? '실험 결과'
+                : '운영 결과'
           }}</span>
           <button v-if="v.finalizable" :disabled="busy" @click="calculate(true)">
             {{ v.demo_only ? '실험용 확정' : '확정' }}
@@ -317,20 +313,13 @@ function calculate(publish) {
             v-if="
               !busy &&
               v.status !== 'invalidated' &&
-              (v.status === 'confirmed' ||
-                v.solver_status === 'INFEASIBLE' ||
-                (store.user.mock && v.solver_status === 'NOT_RUN'))
+              (v.status === 'confirmed' || v.solver_status === 'INFEASIBLE')
             "
             :to="{
               path: '/adjustments',
               query: {
                 version: v.id,
-                event:
-                  v.status === 'confirmed'
-                    ? 'repair'
-                    : v.solver_status === 'NOT_RUN'
-                      ? 'absence'
-                      : 'initial',
+                event: v.status === 'confirmed' ? 'repair' : 'initial',
               },
             }"
             >조건 조율 요청</router-link
@@ -491,7 +480,7 @@ function calculate(publish) {
     </template>
     <template v-else>
       <p v-if="!mine.length && !busy" class="card">
-        확정된 배정이 없습니다. 합성 기준표와 모의 계산 결과는 개인 근무표에 표시되지 않습니다.
+        확정된 배정이 없습니다. 확정 전 초안은 개인 근무표에 표시되지 않습니다.
       </p>
       <p v-if="mine.some((a) => a.demo_only)" class="warn">실험용 배정이 포함되어 있습니다.</p>
       <p v-for="l in leaves" :key="l.id" class="card">

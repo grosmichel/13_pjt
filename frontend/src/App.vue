@@ -104,8 +104,7 @@ async function logout() {
           ><Icon name="down" :size="15"
         /></router-link>
         <span v-if="s.user.mode" class="mode"
-          ><i></i>{{ s.user.mode === 'demo' ? '실험' : '운영' }} ·
-          {{ s.user.mock ? '모의 응답' : '외부 서버 설정' }}</span
+          ><i></i>{{ s.user.mode === 'demo' ? '실험' : '운영' }}</span
         >
         <details class="account push">
           <summary>
