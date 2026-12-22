@@ -15,7 +15,11 @@ const labels = {
   invalidated: '무효',
   finalized: '완료',
   needs_repair: '재조율 필요',
-  demo_only: '실험용',
+  OPTIMAL: '최적 배정',
+  FEASIBLE: '배정 완료',
+  INFEASIBLE: '배정 불가',
+  UNKNOWN: '판정 보류',
+  NOT_RUN: '계산 전',
 }
 </script>
 <template>
@@ -37,7 +41,6 @@ const labels = {
   color: var(--red-ink);
 }
 .pending,
-.demo_only,
 .draft {
   background: var(--raised);
   color: var(--text);

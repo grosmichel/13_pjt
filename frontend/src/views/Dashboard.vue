@@ -8,6 +8,7 @@ import Feedback from '../components/Feedback.vue'
 import State from '../components/State.vue'
 import Icon from '../components/Icon.vue'
 import { theme } from '../theme'
+import { formatDuration } from '../duration'
 Chart.register(CategoryScale, LinearScale, BarElement, Tooltip)
 const { store, rows, run, busy, error, base } = useWork()
 const plans = ref([]),
@@ -146,7 +147,7 @@ const options = computed(() => ({
       >
     </section>
     <template v-if="!busy && !error">
-      <section v-if="manager && inventory && (Object.keys(inventory.assigned_today_by_shift).length || Object.keys(inventory.demo_assigned_today_by_shift).length)" class="card stack today">
+      <section v-if="manager && inventory && Object.keys(inventory.assigned_today_by_shift).length" class="card stack today">
         <div class="row">
           <h2>오늘의 확정표 배정</h2>
           <router-link class="push" to="/data-management">사업장 데이터 · 활성 직원 {{ inventory.active_employees }}명</router-link>
@@ -155,10 +156,6 @@ const options = computed(() => ({
           <span v-for="(count, code) in inventory.assigned_today_by_shift" :key="code">{{ code }} · {{ count }}명</span>
         </div>
         <p v-else class="muted">오늘 확정표에 배정된 근무가 없습니다.</p>
-        <div class="row" v-if="Object.keys(inventory.demo_assigned_today_by_shift).length">
-          <State value="demo_only" />
-          <span v-for="(count, code) in inventory.demo_assigned_today_by_shift" :key="code">{{ code }} · {{ count }}명</span>
-        </div>
       </section>
       <section v-if="manager && setup.some(([, , done]) => !done)" class="card stack setup">
         <h2>초기 설정</h2>
@@ -174,7 +171,6 @@ const options = computed(() => ({
           <p v-if="!todayShifts.length" class="muted">오늘 확정된 배정이 없습니다.</p>
           <div v-for="shift in todayShifts" :key="shift.version_id" class="row">
             {{ shift.leave_conflict ? '승인 휴가 · 재조율 필요' : shift.code + ' · ' + shift.minutes + '분' }}
-            <State v-if="shift.demo_only" value="demo_only" />
           </div>
           <router-link :to="schedulesPath">개인 근무표</router-link>
         </section>
@@ -182,10 +178,9 @@ const options = computed(() => ({
           <h2>다음 근무와 휴가</h2>
           <div v-if="nextShift" class="row">
             {{ nextShift.work_date }} · {{ nextShift.code }}
-            <State v-if="nextShift.demo_only" value="demo_only" />
           </div>
           <p v-else class="muted">예정된 확정 배정이 없습니다.</p>
-          <router-link :to="leavesPath">오늘 유효한 연차 잔여량 {{ balance }}분</router-link>
+          <router-link :to="leavesPath">오늘 유효한 연차 잔여량 {{ formatDuration(balance) }}</router-link>
         </section>
       </div>
       <div v-if="tiles.length" class="tiles">
@@ -219,7 +214,6 @@ const options = computed(() => ({
               </template>
               <template v-else>
                 {{ p.work_date }} · {{ p.leave_conflict ? '승인 휴가 · 재조율 필요' : p.code }}
-                <State v-if="p.demo_only" class="push" value="demo_only" />
               </template>
             </div>
           </section>
@@ -240,7 +234,7 @@ const options = computed(() => ({
               :to="{ path: leavesPath, query: { request: l.id } }"
             >
               <div>
-                <b>{{ manager ? l.employee_name : '연차' }} · {{ l.requested_minutes }}분</b>
+                <b>{{ manager ? l.employee_name : '연차' }} · {{ formatDuration(l.requested_minutes) }}</b>
                 <p class="muted">
                   {{ l.start_at.slice(0, 10) }} · {{ l.estimated ? '사전 신청' : '예정표 기준' }}
                 </p>

@@ -25,7 +25,9 @@ const managerLinks = [
   ['/leaves', '휴가 및 조율', 'leave', [
     ['/leaves', '휴가 관리'], ['/adjustments', '조건 조율'],
   ]],
-  ['/policies', '법령 관리', 'policy'],
+  ['/rules/law', '법령 및 규정', 'policy', [
+    ['/rules/law', '법령 규칙'], ['/rules/company', '사내 규정 규칙'], ['/policies', '법령 원문·규정 문서'],
+  ]],
   settings,
 ]
 const employeeLinks = [
@@ -86,6 +88,20 @@ async function logout() {
             <Icon :name="item[2]" :size="17" />{{ item[1] }}
           </router-link>
         </section>
+        <!-- 좁은 화면에서는 상단 막대 대신 메뉴 안에 사업장과 계정을 둔다. -->
+        <section class="mobile-account">
+          <router-link to="/workplaces" @click="show = false"
+            ><Icon name="site" :size="17" />{{ s.workplace?.name || '사업장 선택' }}</router-link
+          >
+          <router-link to="/account" @click="show = false"
+            ><span class="avatar">{{ s.user.username[0].toUpperCase() }}</span>{{ s.user.username
+            }}<b v-if="s.workplace">{{ s.manager ? '관리자' : '직원' }}</b></router-link
+          >
+          <ThemeToggle />
+          <button class="signout" :disabled="busy" @click="logout">
+            <Icon name="exit" :size="17" />로그아웃
+          </button>
+        </section>
       </nav>
     </aside>
     <main>
@@ -94,7 +110,6 @@ async function logout() {
           ><Icon name="site" /><span>{{ s.workplace?.name || '사업장 선택' }}</span
           ><Icon name="down" :size="15"
         /></router-link>
-        <span v-if="s.user.mode === 'demo'" class="mode">{{ s.user.mock ? '모의 시연' : '시연 모드' }}</span>
         <details class="account push">
           <summary>
             <span class="avatar">{{ s.user.username[0].toUpperCase() }}</span
@@ -300,6 +315,9 @@ header .signout {
     display: none;
   }
 }
+#navigation .mobile-account {
+  display: none;
+}
 @media (max-width: 820px) {
   .shell {
     display: block;
@@ -328,6 +346,35 @@ header .signout {
   #navigation.show {
     display: block;
     padding-bottom: 6px;
+  }
+  main > header.row {
+    display: none;
+  }
+  #navigation .mobile-account {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    border-top: 1px solid var(--line);
+    padding-top: 12px;
+  }
+  .mobile-account a {
+    flex: 1 1 100%;
+  }
+  .mobile-account b {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .mobile-account .avatar {
+    display: grid;
+    width: 26px;
+    height: 26px;
+  }
+  .mobile-account .signout {
+    flex: 1;
+    width: auto;
+    justify-content: center;
   }
   #navigation section {
     margin-top: 14px;

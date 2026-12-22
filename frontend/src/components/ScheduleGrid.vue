@@ -51,16 +51,15 @@ onMounted(() => {
   resizeObserver.observe(grid.value)
 })
 onBeforeUnmount(() => resizeObserver?.disconnect())
+// 월간은 근무표 기간 전체(최대 31일)를, 주간은 기준일이 속한 주를 보여 준다.
 const days = computed(() => {
+  if (mode.value === 'month') {
+    const count = (Date.parse(props.end) - Date.parse(props.start)) / 86400000 + 1
+    return Array.from({ length: count }, (_, n) => shiftDate(props.start, n))
+  }
   const day = focus.value || props.start
-  const week = mode.value === 'week'
-  const first = week
-    ? shiftDate(day, -((new Date(day).getUTCDay() + 6) % 7))
-    : day.slice(0, 7) + '-01'
-  const count = week
-    ? 7
-    : new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)), 0)).getUTCDate()
-  return Array.from({ length: count }, (_, n) => shiftDate(first, n))
+  const first = shiftDate(day, -((new Date(day).getUTCDay() + 6) % 7))
+  return Array.from({ length: 7 }, (_, n) => shiftDate(first, n))
 })
 const table = computed(() => {
   const cells = new Map(props.assignments.map((a) => [a.employee_id + '-' + a.work_date, a]))
@@ -100,6 +99,10 @@ const shortages = computed(() => {
 })
 const within = (day) => day >= props.start && day <= props.end
 const dayName = (date) => '일월화수목금토'[new Date(date).getUTCDay()]
+const weekend = (date) => [0, 6].includes(new Date(date).getUTCDay())
+// 날짜 머리글: 일(숫자)만 쓰고, 기간 첫날과 매월 1일에는 월을 붙인다.
+const dayLabel = (date, index) =>
+  index === 0 || date.endsWith('-01') ? Number(date.slice(5, 7)) + '/' + Number(date.slice(8)) : Number(date.slice(8))
 const palette = ['blue', 'green', 'amber', 'violet', 'red', 'cyan']
 function shiftColors(id) {
   const tone = palette[(id - 1) % palette.length]
@@ -116,12 +119,12 @@ function shiftColors(id) {
       </div>
     </div>
     <div class="row grid-toolbar">
-      <div class="row date-navigation">
+      <div v-if="mode === 'week'" class="row date-navigation">
         <button class="secondary" :disabled="days[0] <= start || !focus" @click="move(-1)">이전</button>
         <input aria-label="기준일" type="date" :value="focus" :min="start" :max="end" @change="changeFocus" />
         <button class="secondary" :disabled="days.at(-1) >= end || !focus" @click="move(1)">다음</button>
       </div>
-      <div class="row grid-filters">
+      <div class="row grid-filters push">
         <select v-if="people.length > 1" v-model="person" aria-label="직원 보기">
           <option :value="null">전체 직원</option>
           <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }}</option>
@@ -133,29 +136,31 @@ function shiftColors(id) {
       </div>
     </div>
     <div ref="grid" class="scroll" tabindex="0" role="region" aria-label="직원별 근무 배정표">
-      <table>
+      <table :class="{ compact: mode === 'month' }">
         <thead>
           <tr>
             <th scope="col">직원</th>
-            <th v-for="d in days" :key="d" scope="col" :data-day="d">{{ d.slice(5) }} {{ dayName(d) }}</th>
+            <th v-for="(d, i) in days" :key="d" scope="col" :data-day="d" :class="{ weekend: weekend(d) }" :aria-label="d + ' ' + dayName(d)">
+              {{ dayLabel(d, i) }}<small>{{ dayName(d) }}</small>
+            </th>
             <th scope="col">근로시간</th>
           </tr>
         </thead>
         <tbody>
           <tr>
             <th scope="row">배정 인원</th>
-            <td v-for="(count, index) in dailyCounts" :key="days[index]">
+            <td v-for="(count, index) in dailyCounts" :key="days[index]" :class="{ weekend: weekend(days[index]) }">
               {{ within(days[index]) ? count : '' }}
               <small v-if="within(days[index]) && shortages.has(days[index])" class="warn">
-                부족 {{ shortages.get(days[index]) }}
+                -{{ shortages.get(days[index]) }}
               </small>
             </td>
             <td></td>
           </tr>
           <tr v-for="p in table" :key="p.id">
             <th scope="row">{{ p.name }}</th>
-            <td v-for="(a, i) in p.shifts" :key="days[i]">
-              <span v-if="a?.leave_conflict" class="warn">휴가 충돌</span>
+            <td v-for="(a, i) in p.shifts" :key="days[i]" :class="{ weekend: weekend(days[i]) }">
+              <span v-if="a?.leave_conflict" class="warn" title="승인 휴가와 충돌">휴가</span>
               <span v-else-if="a" class="chip" :style="shiftColors(a.shift_id)">{{
                 a.code
               }}</span>
@@ -175,7 +180,7 @@ function shiftColors(id) {
       >
     </div>
     <p class="muted">
-      {{ start }} ~ {{ end }} · — 배정 없음 · 근로시간은 표시 기간에 시작한 교대 기준이며 승인 휴가와 충돌한 교대는 제외합니다.
+      {{ start }} ~ {{ end }} · — 배정 없음 · 배정 인원 아래 빨간 숫자는 최소 인원 부족 · 근로시간은 표시 기간에 시작한 교대 기준이며 승인 휴가와 충돌한 교대는 제외합니다.
     </p>
   </article>
 </template>
@@ -207,6 +212,32 @@ thead th:not(:first-child) {
 }
 td {
   text-align: center;
+}
+th small {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+}
+.weekend {
+  background: color-mix(in srgb, var(--primary) 9%, var(--panel));
+}
+thead th.weekend {
+  background: color-mix(in srgb, var(--primary) 14%, var(--raised));
+}
+/* 월간: 한 화면에 더 많은 날짜가 보이도록 칸을 좁힌다. */
+.compact :is(td, th):not(:first-child):not(:last-child) {
+  padding: 6px 3px;
+  min-width: 38px;
+}
+.compact .chip,
+.compact .warn {
+  padding: 4px 5px;
+  font-size: 12px;
+}
+.compact small.warn {
+  display: block;
+  padding: 0;
+  margin-top: 2px;
 }
 .chip,
 .warn {

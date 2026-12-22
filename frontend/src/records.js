@@ -8,9 +8,11 @@ export const titles = {
   preferences: '근무 요청',
   'company-policies': '회사 규정',
   availability: '반복 근무 가능 시간',
-  rules: '실행 규칙',
   'law-versions': '법령 원문',
 }
+// 자격 코드는 입력값 그대로 저장하고 화면에서만 한글 이름으로 보여준다.
+export const skillNames = { general: '일반', qualified: '유자격' }
+export const skillName = (code) => skillNames[code] || code
 export const fields = {
   employees: [
     ['employee_code', '사번'],
@@ -62,7 +64,7 @@ export const fields = {
     ],
     ['shift_id', '교대', 'shifts', null, true],
     ['weight', '가중치', 'number', 1],
-    ['relaxable', '조율 가능', 'bool', false],
+    ['relaxable', '조율 가능', 'bool', true],
   ],
   availability: [
     ['employee_id', '직원', 'employees'],
@@ -76,14 +78,6 @@ export const fields = {
     ['title', '제목'],
     ['effective_date', '시행일', 'date'],
     ['content', '규정 전문', 'long'],
-  ],
-  rules: [
-    ['rule_type', '규칙 코드', 'text', 'DAILY_MAX'],
-    ['parameters', '매개변수 (JSON)', 'json', '{"minutes":480}'],
-    ['priority', '우선순위', { hard: '필수', soft: '선택' }, 'hard'],
-    ['relaxable', '조율 가능', 'bool', false],
-    ['law_version_id', '법령 조문', 'law-versions', null, true],
-    ['company_policy_id', '회사 규정', 'company-policies', null, true],
   ],
   'law-versions': [
     ['law_name', '법령명'],

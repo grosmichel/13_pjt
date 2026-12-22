@@ -38,6 +38,8 @@ const canReviewEngine = computed(() => v.value?.metrics.solver_contract === 'eng
   (v.value.status === 'failed' && solution.value?.assignments.length)
 ))
 const personName = (employeeId) => people.value.find((employee) => employee.id === employeeId)?.name || '직원 #' + employeeId
+// AI 검토와 계산 서버 메시지는 직원을 EMP<직원 ID>로만 쓴다. 화면에서 이름으로 바꾼다.
+const named = (text) => String(text ?? '').replace(/EMP(\d+)/g, (_, id) => personName(Number(id)))
 const shiftCode = (shiftId) => shifts.value.find((shift) => shift.id === shiftId)?.code || '교대 #' + shiftId
 function requestEngineReview() {
   const versionId = selected.value
@@ -76,7 +78,29 @@ const staffing = computed(() => {
   }
   return target ? { target, filled, short, excess, rate: ((filled * 100) / target).toFixed(1) } : null
 })
+// 한 번에 계산할 수 있는 기간은 최대 31일이다 (서버도 같은 한도로 확인한다).
+const lastDay = computed(() => {
+  if (!dates.value.start_date) return undefined
+  const day = new Date(dates.value.start_date + 'T00:00:00Z')
+  day.setUTCDate(day.getUTCDate() + 30)
+  return day.toISOString().slice(0, 10)
+})
 const engineDiagnostics = computed(() => v.value?.metrics.engine_diagnostics)
+// 계산 서버의 부족 보고: 수요 부족(자격 부족 포함)과 휴게 중 재실 부족. 이전 버전은 kind·필요 인원이 없을 수 있다.
+function shortageText(kind, required, assigned, missing, role) {
+  const parts = []
+  if (missing) {
+    parts.push(
+      kind === 'break_coverage'
+        ? `휴게 중 최소 재실 ${required}명 / 재실 ${assigned}명 · ${missing}명 부족`
+        : required == null
+          ? `${missing}명 부족`
+          : `필요 ${required}명 / 배정 가능 ${assigned}명 · ${missing}명 부족`,
+    )
+  }
+  if (role) parts.push(`필수 자격 ${role} 보유자 없음`)
+  return parts.join(' · ')
+}
 const engineSuggestions = computed(() => {
   const counts = engineDiagnostics.value?.suggestion_counts
   if (!counts) return []
@@ -103,7 +127,7 @@ const differences = computed(() => {
 })
 const assignments = computed(() => v.value?.assignments || [])
 const versionLabels = {
-  confirmed: '확정', draft: '계산 초안', failed: '계산 실패', superseded: '이전 확정', invalidated: '재검증 필요',
+  confirmed: '확정', draft: '초안', failed: '계산 실패', superseded: '이전 확정', invalidated: '재검증 필요',
 }
 const available = computed(() =>
   people.value.filter((e) => e.is_active || assignments.value.some((a) => a.employee_id === e.id)),
@@ -139,7 +163,7 @@ async function load() {
       '계약 등록 직원': summary.data.contracted,
       교대: shifts.value.length,
       '등록 수요': demands.value.length,
-      '법령 조문': summary.data.law_articles,
+      '법령 규칙': summary.data.law_rules,
       '승인 규칙': summary.data.approved_rules,
     }
   }
@@ -247,9 +271,9 @@ function calculate(publish) {
         <div class="row dates">
           <label>시작일<input type="date" required v-model="dates.start_date" /></label>
           <label
-            >종료일<input type="date" required v-model="dates.end_date" :min="dates.start_date"
+            >종료일 (최대 31일)<input type="date" required v-model="dates.end_date" :min="dates.start_date" :max="lastDay"
           /></label>
-          <button :disabled="busy">{{ busy ? '처리 중…' : store.user.mock ? '모의 근무표 생성' : '근무표 생성' }}</button>
+          <button :disabled="busy">{{ busy ? '처리 중…' : '근무표 생성' }}</button>
         </div>
       </form>
       <EmployeeAvailability
@@ -273,20 +297,12 @@ function calculate(publish) {
           <h2>{{ schedule.start_date }} ~ {{ schedule.end_date }}</h2>
           <State :value="schedule.status" />
           <button
-            v-if="schedule.status === 'draft' && !versions.some((item) => item.solver_status === 'NOT_RUN')"
-            class="danger"
-            :disabled="busy"
-            @click="removeDraft"
-          >
-            기간·버전 삭제
-          </button>
-          <button
             v-if="!versions.some((item) => item.status === 'confirmed')"
             class="push"
             :disabled="busy"
             @click="calculate(false)"
           >
-            {{ store.user.mock ? '모의 계산 요청' : '새 버전 계산' }}
+            새 버전 계산
           </button>
         </div>
         <div class="row version-controls" v-if="v">
@@ -296,17 +312,9 @@ function calculate(publish) {
             </option>
           </select>
           <State v-if="v.status !== schedule.status" :value="v.status" />
-          <span class="badge">{{
-            v.solver_status === 'NOT_RUN'
-              ? '합성 기준표 · 계산 미실행'
-              : v.mock
-                ? '모의 결과 · 확정 불가'
-                : v.demo_only
-                  ? '실험 결과'
-                  : '운영 결과'
-          }}</span>
+          <State :value="v.solver_status" />
           <button v-if="v.finalizable" :disabled="busy" @click="calculate(true)">
-            {{ v.demo_only ? '실험용 확정' : '확정' }}
+            확정
           </button>
           <button v-if="canReviewEngine"
             type="button" class="secondary" :disabled="busy" @click="requestEngineReview">
@@ -319,20 +327,14 @@ function calculate(publish) {
             v-if="
               !busy &&
               v.status !== 'invalidated' &&
-              (v.status === 'confirmed' ||
-                v.solver_status === 'INFEASIBLE' ||
-                (store.user.mock && v.solver_status === 'NOT_RUN'))
+              (v.status === 'confirmed' || v.solver_status === 'INFEASIBLE')
             "
             :to="{
               path: '/adjustments',
               query: {
                 version: v.id,
                 event:
-                  v.status === 'confirmed'
-                    ? 'repair'
-                    : v.solver_status === 'NOT_RUN'
-                      ? 'absence'
-                      : 'initial',
+                  v.status === 'confirmed' ? 'repair' : 'initial',
               },
             }"
             >조건 조율 요청</router-link
@@ -340,6 +342,33 @@ function calculate(publish) {
         </div>
         <p v-else-if="!busy" class="muted">계산된 버전이 없습니다.</p>
         <template v-if="v">
+          <dl v-if="staffing" class="stats">
+            <div>
+              <dt>목표 충족률</dt>
+              <dd>{{ staffing.rate }}%</dd>
+              <small>{{ staffing.filled }} / {{ staffing.target }}명</small>
+            </div>
+            <div :class="{ alert: staffing.short }">
+              <dt>최소 인원 부족</dt>
+              <dd>{{ staffing.short }}명</dd>
+              <small>승인 휴가 충돌 제외</small>
+            </div>
+            <div>
+              <dt>목표 초과</dt>
+              <dd>{{ staffing.excess }}명</dd>
+              <small>현재 수요 기준</small>
+            </div>
+          </dl>
+          <dl v-else-if="v.metrics.coverage_percent != null" class="stats">
+            <div>
+              <dt>목표 충족률</dt>
+              <dd>{{ v.metrics.coverage_percent }}%</dd>
+            </div>
+            <div :class="{ alert: v.metrics.D }">
+              <dt>목표 미달</dt>
+              <dd>{{ v.metrics.D }}명</dd>
+            </div>
+          </dl>
           <p v-if="v.status === 'invalidated'" class="warn">입력이 변경되었습니다. 근무표를 다시 계산하세요.</p>
           <p v-if="v.solver_status === 'UNKNOWN'" class="warn">
             제한 시간 내 판정하지 못했습니다. 조건을 확인하고 다시 계산하세요.
@@ -362,7 +391,8 @@ function calculate(publish) {
                 {{ shiftCode(row.shift_id) }} 휴게시간 {{ row.break_minutes }}분으로 조정 검토
               </li>
               <li v-for="(row, index) in solution.remaining_shortages" :key="'shortage-' + index">
-                {{ row.work_date }} · {{ row.shift_codes.join(', ') }} · {{ row.missing_count }}명 부족
+                {{ row.work_date }} · {{ row.shift_codes.join(', ') }} ·
+                {{ shortageText(row.kind, row.required_count, row.assigned_count, row.missing_count, row.missing_role) }}
               </li>
             </ul>
           </section>
@@ -371,7 +401,7 @@ function calculate(publish) {
               <h3>{{ engineReview.target === 'suggestion' ? 'AI 해결안 검토' : 'AI 근무표 검토' }}</h3>
               <span v-if="reviewLabels[engineReview.verdict]" class="badge">{{ reviewLabels[engineReview.verdict] }}</span>
             </div>
-            <p>{{ engineReview.summary }}</p>
+            <p>{{ named(engineReview.summary) }}</p>
             <div v-if="engineReview.checks?.length" class="scroll" tabindex="0" aria-label="근무표 규칙 판정">
               <table aria-label="근무표 규칙 판정">
                 <thead>
@@ -389,12 +419,12 @@ function calculate(publish) {
             </div>
             <ul v-if="engineReview.findings.length">
               <li v-for="(finding, index) in engineReview.findings" :key="index">
-                <strong>{{ reviewLevels[finding.level] }} · {{ finding.topic }}</strong> {{ finding.detail }}
+                <strong>{{ reviewLevels[finding.level] }} · {{ named(finding.topic) }}</strong> {{ named(finding.detail) }}
               </li>
             </ul>
             <h4 v-if="engineReview.recommendations.length">권고</h4>
             <ul v-if="engineReview.recommendations.length">
-              <li v-for="(recommendation, index) in engineReview.recommendations" :key="index">{{ recommendation }}</li>
+              <li v-for="(recommendation, index) in engineReview.recommendations" :key="index">{{ named(recommendation) }}</li>
             </ul>
             <p v-if="engineReview.model || engineReview.reviewed_at" class="muted">
               <span v-if="engineReview.model">{{ engineReview.model }}</span>
@@ -403,15 +433,10 @@ function calculate(publish) {
               </time>
             </p>
           </section>
-          <p v-if="staffing" class="muted">
-            교대별 목표 충족률 {{ staffing.rate }}% ({{ staffing.filled }} / {{ staffing.target }})
-            · 최소 인원 부족 합계 {{ staffing.short }}명 · 현재 수요 기준, 승인 휴가 충돌 제외
-            <span v-if="staffing.excess"> · 목표 초과 {{ staffing.excess }}명</span>
-          </p>
-          <p v-else-if="v.metrics.coverage_percent != null">
-            목표 인력 충족률 {{ v.metrics.coverage_percent }}% · 목표 미달 {{ v.metrics.D }}명
-          </p>
         </template>
+        <div class="row">
+          <button class="danger push" :disabled="busy" @click="removeDraft">기간·버전 삭제</button>
+        </div>
       </article>
     </template>
     <template v-else>
@@ -437,9 +462,9 @@ function calculate(publish) {
         <details v-if="engineDiagnostics?.shortages.length || engineSuggestions.length" class="card" open>
           <summary>계산 서버의 부족 인원과 검토 제안</summary>
           <ul v-if="engineDiagnostics.shortages.length">
-            <li v-for="row in engineDiagnostics.shortages" :key="row.work_date + ':' + row.shift_id">
-              {{ row.work_date }} · {{ shifts.find((shift) => shift.id === row.shift_id)?.code || row.shift_id }}
-              · 필요 {{ row.required }}명 / 배정 가능 {{ row.assigned }}명 · 부족 {{ row.missing }}명
+            <li v-for="(row, index) in engineDiagnostics.shortages" :key="'diagnostic-' + index">
+              {{ row.work_date }} · {{ (row.shift_ids || [row.shift_id]).map(shiftCode).join(', ') }} ·
+              {{ shortageText(row.kind, row.required, row.assigned, row.missing, row.role) }}
             </li>
           </ul>
           <ul v-if="engineSuggestions.length && !solution">
@@ -449,7 +474,9 @@ function calculate(publish) {
         </details>
         <details v-if="v?.metrics.conflicts?.length" class="card" open>
           <summary>조건 충돌</summary>
-          <pre>{{ v.metrics.conflicts }}</pre>
+          <ul>
+            <li v-for="(c, index) in v.metrics.conflicts" :key="index">{{ named(typeof c === 'string' ? c : c.message) }}</li>
+          </ul>
         </details>
         <details
           v-if="v?.assignments.length && versions.some((x) => x.id !== selected && x.assignments.length)"
@@ -463,7 +490,7 @@ function calculate(publish) {
               :value="b.id"
               :key="b.id"
             >
-              v{{ b.version_number }} · {{ b.solver_status }}
+              v{{ b.version_number }} · {{ versionLabels[b.status] || b.status }}
             </option>
           </select>
           <p v-if="compare && compare !== selected">
@@ -472,10 +499,6 @@ function calculate(publish) {
           <p v-for="row in differences" :key="row.join('|')">
             {{ row[0] }} · {{ row[1] }} · {{ row[2] }} → {{ row[3] }}
           </p>
-        </details>
-        <details v-if="v" class="card">
-          <summary>검증 지표</summary>
-          <pre>{{ v.metrics }}</pre>
         </details>
         <EmployeeAvailability
           v-if="people.length"
@@ -506,7 +529,7 @@ function calculate(publish) {
               누락 이력 추가
             </button>
           </template>
-          <p v-else class="muted">현재 연결된 엔진은 선택 기간 안의 배정을 계산합니다. 이전 근무 이력이 필요한 계산은 지원 범위 확인이 필요합니다.</p>
+          <p v-else class="muted">선택 기간 안의 배정만 계산합니다.</p>
         </details>
       </div>
     </template>
@@ -526,6 +549,13 @@ function calculate(publish) {
 .period:only-child { border-radius: inherit; }
 .period .push { color: var(--blue); font-size: 13px; }
 .dates { align-items: end; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0; }
+.stats > div { border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; background: var(--raised); }
+.stats dt { color: var(--muted); font-size: 13px; font-weight: 600; }
+.stats dd { margin: 2px 0 0; font-size: 26px; font-weight: 700; color: var(--navy); }
+.stats small { color: var(--muted); font-size: 12px; }
+.stats .alert { background: var(--red-soft); border-color: transparent; }
+.stats .alert dd { color: var(--red-ink); }
 .version-controls {
   padding-top: 12px;
   border-top: 1px solid var(--line);
