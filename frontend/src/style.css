@@ -141,6 +141,11 @@ button.secondary,
   color: var(--blue-ink);
 }
 button.danger {
+  background: var(--raised);
+  color: var(--muted);
+}
+button.danger:enabled:hover,
+button.danger:enabled:focus-visible {
   background: var(--red-soft);
   color: var(--red-ink);
 }

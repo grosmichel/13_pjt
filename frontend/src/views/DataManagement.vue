@@ -4,6 +4,7 @@ import { onBeforeRouteLeave } from 'vue-router'
 import { api } from '../api'
 import { useWork } from '../work'
 import Feedback from '../components/Feedback.vue'
+import { skillName } from '../records'
 
 const { base, store, run, busy, error, note } = useWork()
 const inventory = ref(null)
@@ -122,7 +123,7 @@ function download(kind) {
         <div class="scroll">
           <table>
             <thead><tr><th scope="col">사번</th><th scope="col">이름</th><th scope="col">자격</th></tr></thead>
-            <tbody><tr v-for="row in preview.rows" :key="row.employee_code"><td>{{ row.employee_code }}</td><td>{{ row.name }}</td><td>{{ row.skill_codes.join(', ') }}</td></tr></tbody>
+            <tbody><tr v-for="row in preview.rows" :key="row.employee_code"><td>{{ row.employee_code }}</td><td>{{ row.name }}</td><td>{{ row.skill_codes.map(skillName).join(', ') }}</td></tr></tbody>
           </table>
         </div>
         <div class="row">
@@ -133,7 +134,7 @@ function download(kind) {
     </section>
     <section class="card stack">
       <h2>CSV 내보내기</h2>
-      <p class="muted">근무표에는 과거 버전과 실험 데이터가 포함될 수 있습니다. 버전 상태와 계산 상태를 함께 확인하세요.</p>
+      <p class="muted">근무표에는 과거 버전이 포함될 수 있습니다. 버전 상태와 계산 상태를 함께 확인하세요.</p>
       <div class="row">
         <button v-for="[kind, label] in exports" :key="kind" class="secondary" :disabled="busy" @click="download(kind)">{{ label }}</button>
       </div>

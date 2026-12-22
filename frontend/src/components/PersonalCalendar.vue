@@ -130,7 +130,7 @@ const seoulTime = new Intl.DateTimeFormat('ko-KR', {
       </div>
       <div v-if="todayShift.shift && !todayShift.assignment.leave_conflict">
         <strong>{{ hours(todayShift.shift) }}</strong>
-        <p>{{ todayShift.shift.code }} · 휴게 {{ formatDuration(todayShift.shift.break_minutes) }}<span v-if="todayShift.assignment.demo_only"> · 실험용 배정</span></p>
+        <p>{{ todayShift.shift.code }} · 휴게 {{ formatDuration(todayShift.shift.break_minutes) }}</p>
       </div>
       <strong v-else>{{ todayShift.label }}</strong>
     </section>
@@ -171,7 +171,7 @@ const seoulTime = new Intl.DateTimeFormat('ko-KR', {
         </div>
         <template v-if="detail.shift">
           <p class="shift-hours">{{ detail.shift.code }} · {{ hours(detail.shift) }}</p>
-          <p class="muted">근로 {{ formatDuration(detail.assignment.minutes) }} · 휴게 {{ formatDuration(detail.shift.break_minutes) }}<span v-if="detail.assignment.demo_only"> · 실험용 배정</span></p>
+          <p class="muted">근로 {{ formatDuration(detail.assignment.minutes) }} · 휴게 {{ formatDuration(detail.shift.break_minutes) }}</p>
         </template>
         <p v-if="detail.assignment?.needs_repair" class="warn">재조율이 필요한 근무표입니다.</p>
         <p v-for="l in detail.dayLeaves" :key="l.start_at + l.end_at + l.status">

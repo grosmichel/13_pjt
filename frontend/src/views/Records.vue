@@ -2,16 +2,15 @@
 import { ref, computed, onMounted } from 'vue'
 import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import Feedback from '../components/Feedback.vue'
-import State from '../components/State.vue'
 import LawReview from '../components/LawReview.vue'
 import { useWork } from '../work'
-import { titles, fields } from '../records'
+import { titles, fields, skillName } from '../records'
 import { api, list } from '../api'
 const { store, busy, error, note, run, write, rows, base } = useWork()
 const route = useRoute()
 const tabs = {
   '/employees': ['employees', 'memberships', 'contracts'],
-  '/policies': ['law-versions', 'company-policies', 'rules'],
+  '/policies': ['law-versions', 'company-policies'],
   '/settings/shifts': ['shifts'],
   '/settings/demands': ['demands'],
   '/my-preferences': store.manager ? ['availability', 'preferences'] : ['availability', 'preferences', 'contracts'],
@@ -44,6 +43,38 @@ const canReviewLaws = computed(() => store.manager && store.user.law_reviewer)
 const columns = computed(() =>
   fields[tab.value].filter(([key]) => key !== 'employee_id' || store.manager),
 )
+// 반복 근무 가능 시간은 직원별로 같은 시간대의 요일을 묶어 한 줄로 보여준다.
+const grouped = ref(true)
+const weekdayNames = fields.availability.find(([key]) => key === 'weekday')[2]
+function weekdayRanges(days) {
+  const sorted = [...new Set(days)].sort((a, b) => a - b)
+  const parts = []
+  for (let i = 0; i < sorted.length; i++) {
+    let j = i
+    while (sorted[j + 1] === sorted[j] + 1) j++
+    const first = weekdayNames[sorted[i]]
+    const last = weekdayNames[sorted[j]]
+    parts.push(j === i ? first : j === i + 1 ? first + ', ' + last : first + '~' + last)
+    i = j
+  }
+  return parts.join(', ')
+}
+const availabilityGroups = computed(() => {
+  if (tab.value !== 'availability') return []
+  const people = new Map()
+  for (const r of filtered.value) {
+    const time = r.start_time === r.end_time ? '종일' : r.start_time.slice(0, 5) + '~' + r.end_time.slice(0, 5)
+    const period = r.effective_to ? ' (' + r.effective_from + '~' + r.effective_to + ')' : ''
+    const slots = people.get(r.employee_id) || people.set(r.employee_id, new Map()).get(r.employee_id)
+    const key = time + period
+    slots.set(key, [...(slots.get(key) || []), r.weekday])
+  }
+  return [...people].map(([id, slots]) => ({
+    id,
+    name: store.manager ? display(id, 'employees') : '나',
+    text: [...slots].map(([key, days]) => weekdayRanges(days) + ' ' + key).join(' · '),
+  }))
+})
 const filtered = computed(() =>
   tab.value === 'employees' ? records.value : records.value.filter((item) =>
     JSON.stringify(item).toLowerCase().includes(query.value.trim().toLowerCase()),
@@ -51,7 +82,7 @@ const filtered = computed(() =>
 )
 const optionName = {
   employees: (e) => e.name + ' · ' + e.employee_code,
-  memberships: (m) => '#' + m.id + ' · 사용자 ' + m.user_id,
+  memberships: (m) => (m.username || '사용자 ' + m.user_id) + (m.role === 'manager' ? ' · 관리자' : ''),
   shifts: (s) => s.code + ' · ' + s.start_time.slice(0, 5),
   'law-versions': (l) => l.law_name + ' ' + l.article_number + ' · ' + l.effective_date,
   'company-policies': (p) => p.title + ' v' + p.version,
@@ -171,15 +202,10 @@ function save() {
     await load()
   }, '저장했습니다. 이전 계산 결과의 유효성을 다시 확인하세요.')
 }
-function action(row, approve = false) {
-  if (!confirm(approve ? '검토한 규칙을 승인할까요?' : '선택한 항목을 삭제하거나 비활성화할까요?'))
-    return
+function action(row) {
+  if (!confirm('선택한 항목을 삭제하거나 비활성화할까요?')) return
   run(async () => {
-    await write(
-      path.value + row.id + '/' + (approve ? 'approve/' : ''),
-      {},
-      approve ? 'post' : 'delete',
-    )
+    await write(path.value + row.id + '/', {}, 'delete')
     await load()
   }, '처리했습니다.')
 }
@@ -210,10 +236,13 @@ function locked(key) {
       ['user_id', 'employee_id'].includes(key))
   )
 }
-function display(value, type) {
+function display(value, type, row, key) {
   if (type === 'bool') return value ? '예' : '아니요'
-  if (type === 'skills') return value.join(', ') || '—'
+  if (type === 'skills') return value.map(skillName).join(', ') || '—'
   if (type === 'json') return JSON.stringify(value)
+  // 근무 가능 패턴은 시작과 종료가 같으면 하루 종일이다.
+  if (type === 'time' && row?.start_time && row.start_time === row.end_time) return key === 'start_time' ? '종일' : '—'
+  if (type === 'time') return value?.slice(0, 5) ?? '—'
   if (typeof type === 'object') return type[value] || value
   if (optionName[type])
     return choices.value[type]?.find((c) => c.id === value)?.name || value || '—'
@@ -236,9 +265,8 @@ function display(value, type) {
         {{ titles[key] }}
       </button>
     </div>
-    <p class="warn" v-if="route.path === '/policies'">
-      실험용 규칙과 미검증 법령으로는 운영 근무표를 확정할 수 없습니다. 회사 규정은 제목별로 새
-      버전이 저장됩니다.
+    <p class="muted" v-if="route.path === '/policies'">
+      회사 규정은 제목별로 새 버전이 저장됩니다. 계산에 쓰는 규칙 값은 법령 규칙·사내 규정 규칙 화면에서 관리합니다.
     </p>
     <p v-if="tab === 'memberships'" class="muted">
       직원이 가입 후 확인한 사용자 번호로 소속을 만들고 직원 정보에서 해당 소속을 선택하세요.
@@ -348,6 +376,11 @@ function display(value, type) {
       <p v-if="tab === 'law-versions' && !canReviewLaws" class="muted">
         이 계정은 법령 원문을 조회할 수 있습니다. 공식 원문 갱신은 법령 검토 담당자에게 요청하세요.
       </p>
+      <div v-if="tab === 'availability' && filtered.length" class="row">
+        <button type="button" class="secondary" @click="grouped = !grouped">
+          {{ grouped ? '요일별로 펼쳐 수정' : '직원별로 묶어 보기' }}
+        </button>
+      </div>
       <div v-if="!filtered.length && !busy && !error && tab === 'law-versions' && !records.length" class="stack">
         <p>저장된 법령 원문이 없습니다.</p>
         <p v-if="canReviewLaws" class="muted">
@@ -357,23 +390,31 @@ function display(value, type) {
       <p v-else-if="!filtered.length && !busy" class="muted">
         표시할 {{ titles[tab] }} 내역이 없습니다.
       </p>
+      <div v-else-if="tab === 'availability' && grouped" class="scroll" tabindex="0" role="region" :aria-label="titles[tab] + ' 요약'">
+        <table>
+          <thead><tr><th scope="col">직원</th><th scope="col">가능 요일과 시간</th></tr></thead>
+          <tbody>
+            <tr v-for="g in availabilityGroups" :key="g.id">
+              <th scope="row">{{ g.name }}</th>
+              <td>{{ g.text }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <div class="scroll" tabindex="0" role="region" :aria-label="titles[tab] + ' 목록'" v-else>
         <table>
           <thead>
             <tr>
-              <th>번호</th>
-              <th v-for="[key, label] in columns" :key="key">{{ label.split(' (예시')[0] }}</th>
+              <th v-for="[key, label] in columns" :key="key">{{ label.split(' (예시')[0].split(' (쉼표')[0] }}</th>
               <th v-if="tab === 'shifts'">실근로</th>
-              <th v-if="tab === 'rules'">상태</th>
               <th v-if="tab === 'company-policies'">버전·종료일</th>
               <th v-if="mutable">관리</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="r in filtered" :key="r.id">
-              <td>#{{ r.id }}</td>
               <td v-for="[k, , t] in columns" :key="k">
-                <span v-if="t === 'skill-needs'">{{ Object.entries(r[k] || {}).map(([code, count]) => code + ' ' + count + '명').join(', ') || '—' }}</span>
+                <span v-if="t === 'skill-needs'">{{ Object.entries(r[k] || {}).map(([code, count]) => skillName(code) + ' ' + count + '명').join(', ') || '—' }}</span>
                 <details v-else-if="t === 'long'">
                   <summary>전문 보기</summary>
                   <pre>{{ r[k] }}</pre>
@@ -385,27 +426,17 @@ function display(value, type) {
                   rel="noopener"
                   >원문</a
                 >
-                <template v-else>{{ display(r[k], t) }}</template>
+                <template v-else>{{ display(r[k], t, r, k) }}</template>
               </td>
               <td v-if="tab === 'shifts'">{{ r.working_minutes }}분</td>
               <td v-if="tab === 'company-policies'">v{{ r.version }}<span v-if="r.end_date"> · {{ r.end_date }}까지</span></td>
-              <td v-if="tab === 'rules'">
-                <State :value="r.status" />
-                <button
-                  v-if="store.manager && r.status === 'pending'"
-                  :disabled="busy"
-                  @click="action(r, true)"
-                >
-                  승인
-                </button>
-              </td>
               <td v-if="mutable">
                 <template v-if="tab === 'company-policies'">
                   <button class="secondary" :disabled="busy || !!form || !!endingPolicy" @click="startPolicyVersion(r)">새 버전</button>
                   <button v-if="!r.end_date" class="secondary" :disabled="busy || !!form || !!endingPolicy"
                     @click="endingPolicy = { ...r }">사용 종료</button>
                 </template>
-                <button v-if="(tab !== 'rules' || r.status === 'pending') && (tab !== 'company-policies' || !r.end_date)"
+                <button v-if="tab !== 'company-policies' || !r.end_date"
                   class="secondary" :disabled="busy || !!form || !!endingPolicy" @click="start(r)">수정</button>
                 <button
                   v-if="tab === 'employees' && r.is_active && !r.membership_id"
@@ -415,7 +446,7 @@ function display(value, type) {
                 >이메일 초대</button>
                 <button
                   class="danger"
-                  v-if="tab !== 'contracts' && r.is_active !== false && (tab !== 'rules' || r.status === 'pending') && (tab !== 'company-policies' || !r.end_date)"
+                  v-if="tab !== 'contracts' && r.is_active !== false && (tab !== 'company-policies' || !r.end_date)"
                   :disabled="busy || !!form || !!endingPolicy"
                   @click="action(r)"
                 >
@@ -442,7 +473,7 @@ td:last-child:has(button) {
   position: sticky;
   right: 0;
   background: var(--panel);
-  box-shadow: -1px 0 #e2e8f3;
+  box-shadow: -1px 0 var(--line);
 }
 th:last-child {
   z-index: 2;

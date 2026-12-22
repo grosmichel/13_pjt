@@ -74,7 +74,7 @@ const cms = computed(() => ds.value?.title.startsWith('CMS PBJ'))
 const labels = {
   actual_daily_work_hours: '실제 일별 근로시간',
   actual_reported_interval: '실제 설문 구간',
-  external_synthetic: '합성 실험',
+  external_synthetic: '합성 사례',
   actual_calendar: '실제 근태 달력',
   actual_aggregate: '실제 집계',
 }
@@ -169,7 +169,7 @@ onMounted(() => search())
       </div>
     </details>
     <p v-if="!sources.length && !busy" class="card">
-      사례가 없습니다. 관리자가 v4 데이터를 적재한 뒤 사용할 수 있습니다.
+      등록된 근무 사례가 없습니다.
     </p>
     <section v-if="ds" class="card stack">
       <router-link v-if="id" to="/datasets">← 사례 목록</router-link>
@@ -189,7 +189,7 @@ onMounted(() => search())
         <a :href="ds.source_url" target="_blank" rel="noopener noreferrer">원본 출처 ↗</a>
         <span class="badge">{{ ds.license }}</span>
       </div>
-      <p class="muted">교육팀 내부용입니다. 원본 이용조건을 확인하기 전에는 재배포하지 마세요.</p>
+      <p class="muted">원본 데이터의 이용조건은 출처에서 확인하세요.</p>
       <template v-if="detail">
         <p v-if="detail.original_data.classification || detail.original_data.work_hours != null" class="row">
           <strong v-if="detail.original_data.classification">{{ labels[detail.original_data.classification] || detail.original_data.classification }}</strong>

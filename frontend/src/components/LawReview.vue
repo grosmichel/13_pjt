@@ -286,7 +286,7 @@ onMounted(() => run(async () => {
               <p>조건 · {{ row.conditions.join(' · ') }}</p>
               <p>예외 · {{ row.exceptions.join(' · ') || '제안에 기록된 예외 없음' }}</p>
               <blockquote v-for="entry in row.evidence" :key="entry.source + entry.quote">{{ entry.quote }}</blockquote>
-              <p class="muted">{{ row.name === 'break_rules' && data.review.engine_supported ? '휴게 규칙 형식 지원 · 사업장 제약 승인 필요' : '엔진 연동 대기' }}</p>
+              <p class="muted">{{ row.name === 'break_rules' && data.review.engine_supported ? '사업장 규칙 승인 후 계산 반영' : '계산 미반영' }}</p>
             </article>
             <p v-for="issue in data.review.proposal.questions" :key="'q' + issue" class="warn">확인 필요 · {{ issue }}</p>
             <p v-for="issue in data.review.proposal.unsupported" :key="'u' + issue" class="warn">미지원 · {{ issue }}</p>
@@ -334,7 +334,7 @@ onMounted(() => run(async () => {
               <div>{{ display(data.approved[key].value, data.approved[key].unit) }}</div>
               <p class="muted">{{ effective(data.approved[key]) || '시행일 별도 검토' }} · {{
                 effective(data.approved[key]) > data.today ? '시행 예정' : '승인 기록'
-              }} · {{ data.can_decide || !data.fresh ? '최신 버전 재검토' : data.engine_ready_types.includes(key) ? '사업장 제약 승인 후 연결 가능' : '엔진 연동 대기' }}</p>
+              }} · {{ data.can_decide || !data.fresh ? '최신 버전 재검토' : data.engine_ready_types.includes(key) ? '사업장 규칙 승인 후 계산 반영' : '계산 미반영' }}</p>
               <small v-for="source in data.approved[key].evidence" :key="source.source + source.quote">{{ source.source }}</small>
             </article>
           </template>

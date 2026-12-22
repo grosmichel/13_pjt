@@ -5,6 +5,7 @@ import { useWork } from '../work'
 import Feedback from '../components/Feedback.vue'
 import State from '../components/State.vue'
 import LeaveApplication from '../components/LeaveApplication.vue'
+import { formatDuration } from '../duration'
 const { store, busy, error, note, run, write, rows } = useWork()
 const grants = ref([]),
   leaves = ref([]),
@@ -140,7 +141,7 @@ function review(item, action) {
         <label>잔여량 기준일<input type="date" v-model="day" /></label>
         <h2 class="push">
           {{ store.manager && !filter ? '사업장 전체 잔여 합계' : '유효 잔여량' }}
-          {{ balance.toLocaleString() }}분
+          {{ formatDuration(balance) }}
         </h2>
       </div>
       <p v-if="!balance && grants.length && !busy" class="muted">
@@ -173,9 +174,6 @@ function review(item, action) {
           기존 기간을 재사용하거나 새 기간을 등록합니다. 이력이 필요하면 근무표 상세에서 계산하세요.
           초안은 휴가 승인·차감에 사용되지 않습니다.
         </p>
-        <p v-if="store.user.mock" class="warn">
-          모의 모드에서는 실패 사례만 재생합니다. 실제 편성에는 외부 서버가 필요합니다.
-        </p>
         <form class="row" @submit.prevent="prepareDraft">
           <label
             >시작일<input
@@ -193,13 +191,12 @@ function review(item, action) {
               @input="resetDraft()"
           /></label>
           <button :disabled="busy">
-            {{ store.user.mock ? '모의 초안 요청' : '분석용 초안 생성' }}
+            분석용 초안 생성
           </button>
         </form>
         <div v-if="prepared" class="stack">
           <p>
-            계산 상태 · {{ prepared.solver_status }} ·
-            {{ prepared.mock ? '모의 응답' : '실제 응답' }}
+            계산 결과 · <State :value="prepared.solver_status" />
           </p>
           <router-link :to="'/schedules/' + prepared.schedule_id"
             >근무표 및 검증 결과 확인</router-link
@@ -222,17 +219,17 @@ function review(item, action) {
     </details>
     <article class="card stack" v-if="result">
       <h2>신청 #{{ result.leave_request_id }} · <State :value="result.status" /></h2>
-      <p>{{ result.balance_date }} 기준 잔여 {{ result.balance_minutes }}분</p>
+      <p>{{ result.balance_date }} 기준 잔여 {{ formatDuration(result.balance_minutes) }}</p>
       <div v-if="result.analysis?.basis" class="stack">
         <p>
           산정 기준
           {{
-            { demo: '합성 기준표', confirmed: '확정표', missing: '산정 자료 없음' }[
+            { synthetic: '기준표 초안', demo: '기준표 초안', confirmed: '확정표', missing: '산정 자료 없음' }[
               result.analysis.basis
             ]
           }}
           <span v-if="result.analysis.work_minutes != null">
-            · 근로 {{ result.analysis.work_minutes }}분</span
+            · 근로 {{ formatDuration(result.analysis.work_minutes) }}</span
           >
         </p>
         <p v-if="result.analysis.shortage == null" class="warn">
@@ -252,8 +249,8 @@ function review(item, action) {
           {{ result.analysis.engine.reason }}
         </p>
         <div class="row" v-else-if="result.analysis.engine?.individual">
-          <span class="badge">개별 {{ result.analysis.engine.individual.solver_status }}</span>
-          <span class="badge">동시 {{ result.analysis.engine.combined.solver_status }}</span>
+          <span>개별 신청</span><State :value="result.analysis.engine.individual.solver_status" />
+          <span>동시 신청</span><State :value="result.analysis.engine.combined.solver_status" />
           <router-link
             :to="{
               path: '/adjustments',
@@ -267,13 +264,9 @@ function review(item, action) {
             >승인 전 대안 비교</router-link
           >
         </div>
-        <details v-if="result.analysis.engine">
-          <summary>외부 분석 상태</summary>
-          <p v-if="result.analysis.engine.basis === 'temporary_draft'" class="warn">
-            분석용 초안입니다. 휴가 승인이나 차감의 근거가 아닙니다.
-          </p>
-          <pre>{{ result.analysis.engine }}</pre>
-        </details>
+        <p v-if="result.analysis.engine?.basis === 'temporary_draft'" class="warn">
+          분석용 초안입니다. 휴가 승인이나 차감의 근거가 아닙니다.
+        </p>
       </div>
     </article>
     <section class="card stack">
@@ -296,20 +289,25 @@ function review(item, action) {
           <strong>#{{ item.id }} · {{ item.employee_name }}</strong
           ><State :value="item.status" /><span
             >{{ item.estimated && item.status === 'pending' ? '사전 신청 · 예상 ' : ''
-            }}{{ item.requested_minutes }}분</span
+            }}{{ formatDuration(item.requested_minutes) }}</span
           >
           <div class="push row" v-if="store.manager && item.status === 'pending'">
-            <button class="secondary" :disabled="busy" @click="selectPeriod(item)">
-              신청 기간으로 초안 준비
-            </button>
-            <button :disabled="busy" class="secondary" @click="review(item, 'analyze')">
-              영향 분석
-            </button>
-            <router-link
-              v-if="!store.user.mock"
-              :to="{ path: '/adjustments', query: { event: 'leave', pending: 1, leave: item.id } }"
-              >승인 전 조율</router-link
-            >
+            <details class="inspect">
+              <summary>검토</summary>
+              <div class="stack">
+                <button class="secondary" :disabled="busy" @click="selectPeriod(item)">
+                  신청 기간으로 초안 준비
+                </button>
+                <button :disabled="busy" class="secondary" @click="review(item, 'analyze')">
+                  영향 분석
+                </button>
+                <router-link
+                  class="button secondary"
+                  :to="{ path: '/adjustments', query: { event: 'leave', pending: 1, leave: item.id } }"
+                  >승인 전 조율</router-link
+                >
+              </div>
+            </details>
             <button :disabled="busy" @click="review(item, 'approve')">승인</button>
             <button :disabled="busy" class="danger" @click="review(item, 'reject')">반려</button>
           </div>
@@ -336,7 +334,7 @@ function review(item, action) {
             >
           </div>
           <p v-for="(m, d) in item.daily_minutes" :key="d" class="muted">
-            사용일 {{ d }} · 휴게 제외 {{ m }}분
+            사용일 {{ d }} · 휴게 제외 {{ formatDuration(m) }}
           </p>
         </details>
         <p class="muted" v-if="item.reason">{{ item.reason }}</p>
@@ -348,13 +346,13 @@ function review(item, action) {
       <details v-for="g in visible(grants)" :key="g.id">
         <summary>
           {{ g.employee_name }} · {{ g.granted_date }} ~ {{ g.expiry_date }} ·
-          {{ g.balance_minutes }} / {{ g.granted_minutes }}분
+          {{ formatDuration(g.balance_minutes) }} / {{ formatDuration(g.granted_minutes) }}
           <span class="badge" v-if="day < g.granted_date || day > g.expiry_date">기준일 외</span>
         </summary>
         <p v-if="!g.transactions.length">사용 내역이 없습니다.</p>
         <p v-for="t in g.transactions" :key="t.id">
           {{ time(t.created_at) }} · 신청 #{{ t.request_id }} ·
-          {{ t.amount_minutes > 0 ? '복구' : '사용' }} {{ Math.abs(t.amount_minutes) }}분
+          {{ t.amount_minutes > 0 ? '복구' : '사용' }} {{ formatDuration(Math.abs(t.amount_minutes)) }}
         </p>
       </details>
     </section>
@@ -371,5 +369,27 @@ function review(item, action) {
 }
 .entry p {
   margin-top: 6px;
+}
+.inspect { position: relative; }
+.inspect summary {
+  cursor: pointer;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: var(--blue-soft);
+  color: var(--blue-ink);
+  font-weight: 600;
+  list-style: none;
+}
+.inspect[open] > .stack {
+  position: absolute;
+  right: 0;
+  z-index: 5;
+  margin-top: 6px;
+  padding: 10px;
+  min-width: 210px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px #10254126;
 }
 </style>

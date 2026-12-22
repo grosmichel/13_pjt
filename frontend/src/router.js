@@ -12,6 +12,7 @@ import Adjustments from './views/Adjustments.vue'
 import Community from './views/Community.vue'
 import Datasets from './views/Datasets.vue'
 import DataManagement from './views/DataManagement.vue'
+import RuleSettings from './views/RuleSettings.vue'
 
 const pages = [
   ['/login', '로그인', Access, 'public'],
@@ -30,10 +31,12 @@ const pages = [
   ['/my-preferences', '근무 요청', Records],
   ['/leaves', '휴가 관리', Leaves, 'manager'],
   ['/my-leaves', '내 휴가', Leaves, 'employee'],
-  ['/adjustments', 'AI 조건 조율', Adjustments, 'manager'],
+  ['/adjustments', '조건 조율', Adjustments, 'manager'],
   ['/adjustments/:id', '대안 비교', Adjustments, 'manager'],
   ['/my-consents', '변경 동의', Adjustments, 'employee'],
   ['/policies', '법령 및 규정', Records],
+  ['/rules/law', '법령 규칙', RuleSettings, 'manager'],
+  ['/rules/company', '사내 규정 규칙', RuleSettings, 'manager'],
   ['/datasets', '근무 사례 추천', Datasets, 'global'],
   ['/data-management', '사업장 데이터', DataManagement, 'manager'],
   ['/datasets/scenarios/:id', '사례 상세', Datasets, 'global'],
