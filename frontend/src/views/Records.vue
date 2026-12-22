@@ -3,7 +3,6 @@ import { ref, computed, onMounted } from 'vue'
 import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import Feedback from '../components/Feedback.vue'
 import State from '../components/State.vue'
-import LawReview from '../components/LawReview.vue'
 import { useWork } from '../work'
 import { titles, fields } from '../records'
 import { api, list } from '../api'
@@ -14,7 +13,7 @@ const tabs = {
   '/policies': ['law-versions', 'company-policies', 'rules'],
   '/settings/shifts': ['shifts'],
   '/settings/demands': ['demands'],
-  '/my-preferences': store.manager ? ['preferences'] : ['preferences', 'contracts'],
+  '/my-preferences': store.manager ? ['availability', 'preferences'] : ['availability', 'preferences', 'contracts'],
 }[route.path]
 const tab = ref(tabs[0]),
   records = ref([]),
@@ -34,11 +33,10 @@ const path = computed(() =>
 const editable = computed(
   () =>
     tab.value !== 'law-versions' &&
-    (store.manager || tab.value === 'preferences') &&
+    (store.manager || ['preferences', 'availability'].includes(tab.value)) &&
     (tab.value !== 'contracts' || employee.value),
 )
 const mutable = computed(() => editable.value && !['company-policies', 'rules'].includes(tab.value))
-const canReviewLaws = computed(() => store.manager && store.user.law_reviewer)
 const columns = computed(() =>
   fields[tab.value].filter(([key]) => key !== 'employee_id' || store.manager),
 )
@@ -195,7 +193,6 @@ function display(value, type) {
 <template>
   <div class="stack">
     <Feedback :busy :error :note />
-    <LawReview v-if="route.path === '/policies' && canReviewLaws" />
     <div class="segments" v-if="tabs.length > 1">
       <button
         :disabled="busy"
@@ -259,6 +256,10 @@ function display(value, type) {
       <p class="muted" v-if="tab === 'preferences'">
         종일 요청은 교대 없이 저장하며, 근무 불가 조건은 조율 대상에서 제외합니다.
       </p>
+      <p class="muted" v-if="tab === 'availability'">
+        근무표는 여기 등록한 요일·시간에만 배정합니다. 등록하지 않은 날은 근무 불가로 계산합니다.
+        종료가 시작보다 이르면 다음 날까지 이어지고, 00:00~00:00 은 하루 전체입니다.
+      </p>
       <div class="row">
         <button :disabled="busy">저장</button
         ><button class="secondary" type="button" @click="form = null">취소</button>
@@ -297,16 +298,7 @@ function display(value, type) {
           <button type="button" class="secondary" :disabled="busy" @click="invite = null">초대 취소</button>
         </div>
       </form>
-      <p v-if="tab === 'law-versions' && !canReviewLaws" class="muted">
-        이 계정은 법령 원문을 조회할 수 있습니다. 공식 원문 갱신은 법령 검토 담당자에게 요청하세요.
-      </p>
-      <div v-if="!filtered.length && !busy && !error && tab === 'law-versions' && !records.length" class="stack">
-        <p>저장된 법령 원문이 없습니다.</p>
-        <p v-if="canReviewLaws" class="muted">
-          위의 법령 검토에서 현행 법령 갱신을 선택하세요.
-        </p>
-      </div>
-      <p v-else-if="!filtered.length && !busy" class="muted">
+      <p v-if="!filtered.length && !busy" class="muted">
         표시할 {{ titles[tab] }} 내역이 없습니다.
       </p>
       <div class="scroll" tabindex="0" role="region" :aria-label="titles[tab] + ' 목록'" v-else>
@@ -386,7 +378,7 @@ td button + button {
 td:last-child:has(button) {
   position: sticky;
   right: 0;
-  background: var(--panel);
+  background: #fff;
   box-shadow: -1px 0 #e2e8f3;
 }
 th:last-child {

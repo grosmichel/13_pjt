@@ -1,10 +1,6 @@
 # 업무 데이터 관계
 
-아래 목록은 원본 26개 업무 테이블과 43개 외래키를 기준으로 정리했다. 인증 프레임워크의 내부 관계는 제외했다. 물리 제약은 migration과 [DB 검증](DB.md)에서 확인한다.
-
-원본의 26개 업무 테이블·43개 외래키는 `06_ERD.sql`의 기준이다. 현재 `planner`는 같은 26개 테이블에 44개 외래키를 둔다. 추가된 `post.workplace_id`는 nullable, 인덱스가 있는 보호 FK로 사업장 1곳에 게시글 여러 개를 연결한다. `post.category`는 VARCHAR(12)이며 기본 앱 값은 `discussion`이다. 기존 게시글은 사업장 미지정 상태의 공개 게시판에 남는다. 기존 `comment.post_id` 및 작성자 관계는 그대로 사용한다. `lawreview`의 별도 2개 테이블도 기존과 같다. [마이그레이션](../backend/planner/migrations/0002_workplace_community.py)
-
-원본 업무 ERD에 더해 Django는 법령 수집과 검토를 기록하는 `lawreview_lawrun`, `lawreview_lawreview`를 사용한다. 검토는 수집 작업·이전 검토·검토 사용자에 각각 보호 외래키를 둔다. 버전 삭제는 기존 `schedule_version.status`에 `discarded`를 기록하며 배정·휴가·조율의 참조 구조를 그대로 사용한다. 개인 달력은 확정 버전과 직원 계약·휴가를 조회한다.
+Django 모델에서 추출한 26개 업무 테이블과 43개 외래키다. 인증 프레임워크의 내부 관계는 제외했다. 물리 제약은 migration과 [DB 검증](DB.md)에서 확인한다.
 
 ## 소속과 원본 연결
 

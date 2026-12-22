@@ -306,3 +306,325 @@ def test_suggestion_includes_employee_summary():
         totals[a["emp_id"]] = totals.get(a["emp_id"], 0) + a["worked_minutes"]
     summary = {s["emp_id"]: s["worked_minutes"] for s in suggestion["employee_summary"]}
     assert summary["EMP_02"] == 840 and all(summary[e] == m for e, m in totals.items())
+
+
+# ---- 주휴일 / 지정 휴무 요일
+
+WEEK = {"start_date": "2026-12-28", "end_date": "2027-01-03"}  # 월~일
+WEEK_DAYS = ["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02", "2027-01-03"]
+
+
+def full_week_request(**overrides):
+    base = dict(
+        horizon=WEEK,
+        rules={"approved": True, "max_consecutive_days": 7},
+        demands=[{"date": d, "shift_code": "D", "required_count": 1} for d in WEEK_DAYS],
+        availability=[{"emp_id": "A", "date": d, "windows": FULL_DAY} for d in WEEK_DAYS],
+    )
+    base.update(overrides)
+    return tiny_request(**base)
+
+
+def test_weekly_rest_leaves_days_off():
+    rules = {"approved": True, "max_consecutive_days": 7, "weekly_rest_min_days": 1}
+    result = solve_generate(normalized(full_week_request(rules=rules)))
+    plan = result["suggestion"]["assignments"] if result["status"] == "INFEASIBLE" else result["assignments"]
+    assert len(plan) == 6  # 7일 수요여도 하루는 쉰다
+
+
+def test_without_weekly_rest_all_seven_days_assigned():
+    assert len(solve_generate(normalized(full_week_request()))["assignments"]) == 7
+
+
+def test_rest_weekday_is_never_assigned():
+    result = solve_generate(normalized(full_week_request(employees=[{"emp_id": "A", "rest_weekday": 2}])))
+    plan = result["suggestion"]["assignments"] if result["status"] == "INFEASIBLE" else result["assignments"]
+    assert "2026-12-30" not in {a["date"] for a in plan} and len(plan) == 6
+
+
+def test_conflict_weekly_rest():
+    found = conflicts_of(
+        horizon=WEEK,
+        rules={"approved": True, "max_consecutive_days": 7, "weekly_rest_min_days": 1},
+        fixed_assignments=fixed(*[(d, "A", "D") for d in WEEK_DAYS]),
+    )
+    assert [c["constraint"] for c in found] == ["WEEKLY_REST"]
+    assert (found[0]["actual_value"], found[0]["limit_value"]) == (7, 6)
+
+
+def test_conflict_rest_weekday_and_suggestion_releases_it():
+    request = tiny_request(
+        employees=[{"emp_id": "A", "rest_weekday": 0}],
+        fixed_assignments=fixed(("2026-12-28", "A", "D")),
+    )
+    result = solve_generate(normalized(request))
+    assert [c["constraint"] for c in result["conflicts"]] == ["REST_WEEKDAY"]
+    assert result["suggestion"]["released_assignments"] == [{"date": "2026-12-28", "emp_id": "A", "shift_code": "D"}]
+
+
+def test_api_rejects_bad_rest_values():
+    assert client.post("/internal/v1/solve", json=tiny_request(employees=[{"emp_id": "A", "rest_weekday": 7}])).status_code == 422
+    assert client.post("/internal/v1/solve", json=tiny_request(rules={"weekly_rest_min_days": 8})).status_code == 422
+
+
+# ---- 자정을 넘는 교대 (시작일 기준)
+
+SHIFT_N = {"code": "N", "start_minute": 1320, "end_minute": 1800, "break_minutes": 60}  # 22:00~다음날 06:00
+ALL_DAY = [{"start_minute": 0, "end_minute": 1440}]
+
+
+def night_request(**overrides):
+    base = dict(shifts=[SHIFT_D, SHIFT_E, SHIFT_N])
+    base.update(overrides)
+    return tiny_request(**base)
+
+
+def test_night_shift_assigned_and_counted_on_start_day():
+    result = solve_generate(normalized(night_request(
+        demands=[{"date": "2026-12-28", "shift_code": "N", "required_count": 1}],
+        availability=[{"emp_id": "A", "date": d, "windows": ALL_DAY} for d in ("2026-12-28", "2026-12-29")],
+    )))
+    assert result["status"] == "OPTIMAL"
+    assert result["assignments"] == [
+        {"date": "2026-12-28", "emp_id": "A", "shift_code": "N", "worked_minutes": 420, "is_fixed": False}
+    ]
+
+
+def test_night_shift_needs_next_day_availability():
+    result = solve_generate(normalized(night_request(
+        demands=[{"date": "2026-12-28", "shift_code": "N", "required_count": 1}],
+        availability=[
+            {"emp_id": "A", "date": "2026-12-28", "windows": ALL_DAY},
+            {"emp_id": "A", "date": "2026-12-29", "windows": [{"start_minute": 420, "end_minute": 1440}]},
+        ],
+    )))
+    assert result["status"] == "INFEASIBLE"  # 12/29 00:00~06:00 이 근무 가능 시간 밖
+
+
+def test_night_shift_on_last_day_checks_only_start_day():
+    result = solve_generate(normalized(night_request(
+        demands=[{"date": "2026-12-29", "shift_code": "N", "required_count": 1}],
+        availability=[{"emp_id": "A", "date": "2026-12-29", "windows": ALL_DAY}],
+    )))
+    assert result["status"] == "OPTIMAL" and len(result["assignments"]) == 1
+
+
+def test_min_rest_after_night_shift_uses_real_end():
+    # N(12/28 22:00~12/29 06:00) -> D(12/29 07:00): 휴식 60분 < 660분
+    found = conflicts_of(
+        shifts=[SHIFT_D, SHIFT_E, SHIFT_N],
+        fixed_assignments=fixed(("2026-12-28", "A", "N"), ("2026-12-29", "A", "D")),
+    )
+    assert [c["constraint"] for c in found] == ["MIN_REST"]
+    assert (found[0]["actual_value"], found[0]["limit_value"]) == (60, 660)
+
+
+def test_min_rest_checks_two_days_later_for_long_night_shift():
+    long_night = {"code": "L", "start_minute": 1380, "end_minute": 2820, "break_minutes": 120}  # 23:00~다다음날 23:00 전
+    found = conflicts_of(
+        horizon={"start_date": "2026-12-28", "end_date": "2026-12-30"},
+        shifts=[SHIFT_D, long_night],
+        fixed_assignments=fixed(("2026-12-28", "A", "L"), ("2026-12-30", "A", "D")),
+    )
+    # L 종료 12/29 23:00(2820) -> 12/30 D 07:00: 420 + 2880 - 2820 = 480분 < 660분
+    assert [c["constraint"] for c in found] == ["MIN_REST"] and found[0]["actual_value"] == 480
+
+
+def test_overlapping_shifts_blocked_even_without_rest_rule():
+    request = night_request(
+        rules={"approved": True, "min_rest_minutes": 0},
+        fixed_assignments=fixed(("2026-12-28", "A", "N"), ("2026-12-29", "A", "D")),
+    )
+    assert solve_generate(normalized(request))["status"] == "OPTIMAL"  # 06:00 종료 -> 07:00 시작은 겹치지 않음
+    overlap = {"code": "O", "start_minute": 0, "end_minute": 480, "break_minutes": 60}  # 다음날 00:00 시작 -> N 과 겹침
+    found = conflicts_of(
+        shifts=[SHIFT_N, overlap],
+        rules={"approved": True, "min_rest_minutes": 0},
+        fixed_assignments=fixed(("2026-12-28", "A", "N"), ("2026-12-29", "A", "O")),
+    )
+    assert [c["constraint"] for c in found] == ["MIN_REST"] and found[0]["actual_value"] == -360
+
+
+def test_api_rejects_shift_longer_than_24h_and_accepts_night():
+    too_long = {"code": "X", "start_minute": 600, "end_minute": 2100, "break_minutes": 60}
+    assert client.post("/internal/v1/solve", json=night_request(shifts=[too_long])).status_code == 422
+    assert client.post("/internal/v1/solve", json=night_request()).status_code == 200
+
+
+# ---- 휴게 중 근무군 재실 인원 (break_coverage_min)
+
+D1 = {"code": "D1", "start_minute": 480, "end_minute": 960, "break_minutes": 60, "family": "D", "break_start_minute": 600}
+D2 = {"code": "D2", "start_minute": 480, "end_minute": 960, "break_minutes": 60, "family": "D", "break_start_minute": 720}
+
+
+def coverage_request(n_emp, coverage, **overrides):
+    emps = [f"E{i}" for i in range(n_emp)]
+    base = dict(
+        horizon={"start_date": "2026-12-28", "end_date": "2026-12-28"},
+        rules={"approved": True, "break_coverage_min": coverage},
+        shifts=[D1, D2],
+        employees=[{"emp_id": e} for e in emps],
+        demands=[{"date": "2026-12-28", "shift_code": c, "required_count": 1} for c in ("D1", "D2")],
+        availability=[{"emp_id": e, "date": "2026-12-28", "windows": ALL_DAY} for e in emps],
+    )
+    base.update(overrides)
+    return tiny_request(**base)
+
+
+def test_break_coverage_staffs_each_break_slot():
+    # 최소 수요는 1+1 이지만, D1 휴게 중에는 D2 만, D2 휴게 중에는 D1 만 남으므로 각각 2명이 필요하다
+    result = solve_generate(normalized(coverage_request(4, 2)))
+    assert result["status"] == "OPTIMAL"
+    codes = sorted(a["shift_code"] for a in result["assignments"])
+    assert codes == ["D1", "D1", "D2", "D2"]
+
+
+def test_break_coverage_shortage_is_reported():
+    result = solve_generate(normalized(coverage_request(3, 2)))
+    assert result["status"] == "INFEASIBLE"
+    gaps = [s for s in result["shortages"] if s["shift_code"] == "D1+D2"]
+    assert gaps and (gaps[0]["required_count"], gaps[0]["assigned_count"]) == (2, 1)
+    assert any("휴게 중" in c["message"] for c in result["conflicts"])
+
+
+def test_without_break_coverage_minimum_demand_is_enough():
+    # 직원 2명: 규칙이 없으면 D1·D2 각 1명으로 충분하고, 규칙(2명 재실)이 있으면 부족
+    assert solve_generate(normalized(coverage_request(2, None, rules={"approved": True})))["status"] == "OPTIMAL"
+    assert solve_generate(normalized(coverage_request(2, 2)))["status"] == "INFEASIBLE"
+
+
+def test_api_rejects_break_outside_shift():
+    bad = dict(D1, break_start_minute=930)
+    assert client.post("/internal/v1/solve", json=coverage_request(2, 2, shifts=[bad, D2])).status_code == 422
+
+
+# ---- 최소 인원 / 권장 인원
+
+def target_request(n_emp, minimum, target):
+    emps = [f"E{i}" for i in range(n_emp)]
+    return tiny_request(
+        horizon={"start_date": "2026-12-28", "end_date": "2026-12-28"},
+        employees=[{"emp_id": e} for e in emps],
+        shifts=[SHIFT_D],
+        demands=[{"date": "2026-12-28", "shift_code": "D", "required_count": minimum, "target_count": target}],
+        availability=[{"emp_id": e, "date": "2026-12-28", "windows": FULL_DAY} for e in emps],
+    )
+
+
+def test_target_is_filled_when_staff_allows():
+    result = solve_generate(normalized(target_request(5, 1, 3)))
+    assert result["status"] == "OPTIMAL" and len(result["assignments"]) >= 3
+    assert result["objective"]["D"] == 0 and result["objective"]["T"] == 0
+
+
+def test_target_shortfall_is_not_infeasible():
+    # 최소 1명은 채웠고 목표 3명엔 2명 모자람 -> 근무표는 나오고 T 로만 보고
+    result = solve_generate(normalized(target_request(1, 1, 3)))
+    assert result["status"] == "OPTIMAL" and len(result["assignments"]) == 1
+    assert (result["objective"]["D"], result["objective"]["T"]) == (0, 2)
+
+
+def test_minimum_shortfall_is_still_infeasible():
+    result = solve_generate(normalized(target_request(1, 2, 3)))
+    assert result["status"] == "INFEASIBLE"
+
+
+def test_overstaff_counts_only_above_target():
+    result = solve_generate(normalized(target_request(5, 1, 3)))
+    assert result["objective"]["O"] == len(result["assignments"]) - 3
+
+
+def test_api_rejects_target_below_minimum():
+    assert client.post("/internal/v1/solve", json=target_request(2, 2, 1)).status_code == 422
+
+
+# ---- 교대 회피 / 휴무 선호
+
+def two_person_request(a_extra, b_extra=None):
+    return tiny_request(
+        horizon={"start_date": "2026-12-28", "end_date": "2026-12-28"},
+        employees=[{"emp_id": "A"}, {"emp_id": "B"}],
+        demands=[{"date": "2026-12-28", "shift_code": "D", "required_count": 1},
+                 {"date": "2026-12-28", "shift_code": "E", "required_count": 1}],
+        availability=[
+            dict({"emp_id": "A", "date": "2026-12-28", "windows": FULL_DAY}, **a_extra),
+            dict({"emp_id": "B", "date": "2026-12-28", "windows": FULL_DAY}, **(b_extra or {})),
+        ],
+    )
+
+
+def test_avoided_shift_is_not_assigned_when_possible():
+    result = solve_generate(normalized(two_person_request({"avoided_shift_codes": ["D"]})))
+    assert {a["emp_id"]: a["shift_code"] for a in result["assignments"]} == {"A": "E", "B": "D"}
+    assert result["objective"]["P"] == 0
+
+
+def test_prefer_off_day_is_respected_when_possible():
+    request = two_person_request({"prefer_off": True})
+    request["employees"].append({"emp_id": "C"})
+    request["availability"].append({"emp_id": "C", "date": "2026-12-28", "windows": FULL_DAY})
+    result = solve_generate(normalized(request))
+    assert "A" not in {a["emp_id"] for a in result["assignments"]}
+
+
+def test_preferences_yield_to_minimum_staffing():
+    # 둘 다 D 회피여도 D 최소 1명은 채운다 (선호보다 최소 인원이 먼저) -> 위반 1건
+    result = solve_generate(normalized(two_person_request({"avoided_shift_codes": ["D"]}, {"avoided_shift_codes": ["D"]})))
+    assert result["status"] == "OPTIMAL" and result["objective"]["P"] == 1
+
+
+# ---- 수요 부족 해결안: 조정 가능한 휴가일만 후보
+
+def leave_shortage_request(**overrides):
+    """D 근무에 2명이 필요한데 A만 가능하다. B는 휴가, C는 근무 불가 (availability 없음)."""
+    base = {
+        "employees": [{"emp_id": e, "role": "STAFF"} for e in "ABC"],
+        "demands": [{"date": "2026-12-28", "shift_code": "D", "required_count": 2}],
+        "availability": [{"emp_id": "A", "date": "2026-12-28", "windows": FULL_DAY}],
+    }
+    return tiny_request(**dict(base, **overrides))
+
+
+def test_shortage_suggests_leave_adjustment_only():
+    request = leave_shortage_request(
+        adjustable_leave=[{"emp_id": "B", "date": "2026-12-28", "windows": FULL_DAY}]
+    )
+    result = solve_generate(normalized(request))
+    assert result["status"] == "INFEASIBLE"
+    suggestion = result["suggestion"]
+    assert suggestion["extra_assignments"] == [{"date": "2026-12-28", "emp_id": "B", "shift_code": "D"}]
+    assert suggestion["objective"]["D"] == 0 and suggestion["shortages"] == []
+
+
+def test_shortage_without_adjustable_leave_means_hiring():
+    result = solve_generate(normalized(leave_shortage_request()))
+    suggestion = result["suggestion"]
+    assert suggestion["extra_assignments"] == []  # 근무 불가 제출(C)에는 요청하지 않는다
+    assert suggestion["objective"]["D"] == 1
+
+
+def test_partial_leave_counts_only_leave_hours():
+    """오후 반차: 평소 가능한 오전 근무는 요청 대상이 아니고, 휴가로 막힌 근무만 요청이다."""
+    morning = [{"start_minute": 420, "end_minute": 900}]
+    request = leave_shortage_request(
+        availability=[
+            {"emp_id": "A", "date": "2026-12-28", "windows": FULL_DAY},
+            {"emp_id": "B", "date": "2026-12-28", "windows": morning},
+        ],
+        demands=[{"date": "2026-12-28", "shift_code": "E", "required_count": 2}],
+        adjustable_leave=[{"emp_id": "B", "date": "2026-12-28", "windows": FULL_DAY}],
+    )
+    result = solve_generate(normalized(request))
+    assert result["suggestion"]["extra_assignments"] == [{"date": "2026-12-28", "emp_id": "B", "shift_code": "E"}]
+
+
+def test_adjustable_leave_reference_is_validated():
+    request = leave_shortage_request(adjustable_leave=[{"emp_id": "Z", "date": "2026-12-28", "windows": FULL_DAY}])
+    from engine.rules.solver import SolveInputError
+
+    try:
+        solve_generate(normalized(request))
+    except SolveInputError as e:
+        assert "adjustable_leave[0]" in str(e.args)
+    else:
+        raise AssertionError("없는 직원 참조가 통과됨")

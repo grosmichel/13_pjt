@@ -7,7 +7,6 @@ import { api } from '../api'
 import Feedback from '../components/Feedback.vue'
 import State from '../components/State.vue'
 import Icon from '../components/Icon.vue'
-import { theme } from '../theme'
 Chart.register(CategoryScale, LinearScale, BarElement, Tooltip)
 const { store, rows, run, busy, error, base } = useWork()
 const plans = ref([]),
@@ -18,9 +17,6 @@ const plans = ref([]),
   grants = ref([])
 const manager = store.manager
 const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format(new Date())
-const todayLabel = new Intl.DateTimeFormat('ko-KR', {
-  dateStyle: 'full', timeZone: 'Asia/Seoul',
-}).format(new Date())
 const showStatistics = ref(false)
 const schedulesPath = manager ? '/schedules' : '/my-schedule'
 const leavesPath = manager ? '/leaves' : '/my-leaves'
@@ -42,10 +38,6 @@ onMounted(() =>
   }),
 )
 const pending = computed(() => leaves.value.filter((l) => l.status === 'pending'))
-const activePlan = computed(() => plans.value.find((plan) =>
-  ['confirmed', 'needs_repair'].includes(plan.status) &&
-  plan.start_date <= today && today <= plan.end_date,
-))
 const setup = computed(() => {
   const data = inventory.value
   if (!data) return []
@@ -97,7 +89,7 @@ const chart = computed(() => ({
   labels: shifts.value.map((s) => s.code),
   datasets: [
     {
-      label: manager ? '목표 인원 합계' : '배정 횟수',
+      label: manager ? '권장 인원 합계' : '배정 횟수',
       backgroundColor: '#3974e9',
       hoverBackgroundColor: '#1853cf',
       borderRadius: 6,
@@ -106,41 +98,35 @@ const chart = computed(() => ({
     },
   ],
 }))
-const chartColors = computed(() => theme.value === 'dark'
-  ? { text: '#adbcd9', grid: '#394e74' }
-  : { text: '#536883', grid: '#e8eef6' })
-const options = computed(() => ({
+const options = {
   animation: false,
   maintainAspectRatio: false,
   scales: {
-    x: { grid: { display: false }, border: { display: false }, ticks: { color: chartColors.value.text } },
+    x: { grid: { display: false }, border: { display: false } },
     y: {
       beginAtZero: true,
-      grid: { color: chartColors.value.grid },
+      grid: { color: '#e8eef6' },
       border: { display: false },
-      ticks: { precision: 0, maxTicksLimit: 6, color: chartColors.value.text },
+      ticks: { precision: 0, maxTicksLimit: 6 },
     },
   },
-}))
+}
 </script>
 <template>
-  <div class="stack dashboard">
+  <div class="stack">
     <Feedback :busy :error />
-    <section class="welcome">
+    <section class="welcome row">
       <div>
-        <h2>{{ manager ? store.workplace.name : '나의 근무 현황' }}</h2>
-        <p v-if="activePlan">적용 중인 근무표 · {{ activePlan.start_date }} ~ {{ activePlan.end_date }}</p>
-        <p v-else-if="manager && !busy">오늘 적용되는 확정 근무표가 없습니다.</p>
-        <p v-else>{{ todayLabel }}</p>
+        <h2>{{ manager ? '사업장 근무 현황' : '나의 근무 현황' }}</h2>
       </div>
-      <router-link class="button" :to="manager ? '/schedules/create' : leavesPath"
+      <router-link class="button push" :to="manager ? '/schedules/create' : leavesPath"
         ><Icon :name="manager ? 'plus' : 'leave'" :size="17" />{{
           manager ? '근무표 생성' : '휴가 신청'
         }}</router-link
       >
     </section>
     <template v-if="!busy && !error">
-      <section v-if="manager && inventory && (Object.keys(inventory.assigned_today_by_shift).length || Object.keys(inventory.demo_assigned_today_by_shift).length)" class="card stack today">
+      <section v-if="manager && inventory && (Object.keys(inventory.assigned_today_by_shift).length || Object.keys(inventory.demo_assigned_today_by_shift).length)" class="card stack">
         <div class="row">
           <h2>오늘의 확정표 배정</h2>
           <router-link class="push" to="/data-management">사업장 데이터 · 활성 직원 {{ inventory.active_employees }}명</router-link>
@@ -154,16 +140,16 @@ const options = computed(() => ({
           <span v-for="(count, code) in inventory.demo_assigned_today_by_shift" :key="code">{{ code }} · {{ count }}명</span>
         </div>
       </section>
-      <section v-if="manager && setup.some(([, , done]) => !done)" class="card stack setup">
+      <section v-if="manager && setup.some(([, , done]) => !done)" class="card stack">
         <h2>초기 설정</h2>
         <div class="row">
-          <router-link v-for="[label, path] in setup.filter(([, , done]) => !done)" :key="label" :to="path">
-            {{ label }} →
+          <router-link v-for="[label, path, done] in setup" :key="label" :to="path">
+            {{ label }} · {{ done ? '완료' : '필요' }}
           </router-link>
         </div>
       </section>
-      <div v-if="!manager" class="grid employee-overview">
-        <section class="card stack today">
+      <div v-if="!manager" class="grid">
+        <section class="card stack">
           <h2>오늘의 근무</h2>
           <p v-if="!todayShifts.length" class="muted">오늘 확정된 배정이 없습니다.</p>
           <div v-for="shift in todayShifts" :key="shift.version_id" class="row">
@@ -183,13 +169,15 @@ const options = computed(() => ({
         </section>
       </div>
       <div v-if="tiles.length" class="tiles">
-        <router-link class="card task" v-for="[icon, name, count, path] in tiles" :key="path" :to="path">
-          <span class="symbol" :class="icon"><Icon :name="icon" :size="20" /></span>
-          <span>{{ name }}<strong>{{ count }}<small>건</small></strong></span>
-          <Icon name="next" :size="16" />
+        <router-link class="card" v-for="[icon, name, count, path] in tiles" :key="path" :to="path">
+          <div class="row">
+            <span class="symbol" :class="icon"><Icon :name="icon" :size="21" /></span> {{ name
+            }}<Icon name="next" class="push" :size="16" />
+          </div>
+          <strong>{{ count }}</strong>건
         </router-link>
       </div>
-      <div class="grid overview recent">
+      <div class="grid overview">
           <section class="card">
             <div class="row">
               <h2>{{ manager ? '최근 근무표' : '최근 배정' }}</h2>
@@ -197,7 +185,7 @@ const options = computed(() => ({
                 >전체 보기 <Icon name="next" :size="14"
               /></router-link>
             </div>
-          <p v-if="!recent.length" class="muted empty">
+            <p v-if="!recent.length" class="muted">
               {{
                 manager
                   ? '직원과 계약, 교대, 인력 수요를 등록한 뒤 근무표를 생성하세요.'
@@ -224,7 +212,7 @@ const options = computed(() => ({
                 >전체 보기 <Icon name="next" :size="14"
               /></router-link>
             </div>
-          <p v-if="!(manager ? pending : leaves).length" class="muted empty">
+            <p v-if="!(manager ? pending : leaves).length" class="muted">
               {{ manager ? '검토할 신청이 없습니다.' : '아직 신청한 휴가가 없습니다.' }}
             </p>
             <router-link
@@ -247,7 +235,7 @@ const options = computed(() => ({
         <summary>근무 통계</summary>
         <div v-if="showStatistics" class="stack">
           <div>
-            <h2>{{ manager ? '교대별 목표 인원 합계' : '교대별 배정 횟수' }}</h2>
+            <h2>{{ manager ? '교대별 권장 인원 합계' : '교대별 배정 횟수' }}</h2>
             <p class="muted">전체 등록 기간 기준{{ manager ? '' : ' · 승인 휴가 충돌 제외' }}</p>
           </div>
           <template v-if="totals.some((total) => total > 0)">
@@ -261,7 +249,7 @@ const options = computed(() => ({
           </template>
           <p v-else-if="!shifts.length" class="muted">등록한 교대가 없습니다.</p>
           <p v-else class="muted">
-            {{ manager ? '등록된 목표 인원이 없습니다.' : '집계할 근무 배정이 없습니다.' }}
+            {{ manager ? '등록된 권장 인원이 없습니다.' : '집계할 근무 배정이 없습니다.' }}
           </p>
         </div>
       </details>
@@ -270,41 +258,33 @@ const options = computed(() => ({
 </template>
 <style scoped>
 .welcome {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  background: var(--accent-panel);
-  border-radius: 10px;
-  padding: clamp(16px, 2.2vw, 26px);
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background: linear-gradient(108deg, #112c55, #1a4c98);
+  color: white;
+  border-radius: 16px;
+  padding: 17px 22px;
 }
 .welcome h2 {
-  font-size: clamp(19px, 2.4vw, 28px);
+  font-size: 24px;
 }
-.welcome p {
-  margin-top: 4px;
-  color: var(--muted);
-  font-size: 14px;
+.welcome .button {
+  background: white;
+  color: #185bdd;
 }
 .tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(216px, 100%), 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 16px;
 }
-.task {
-  display: grid;
-  align-items: center;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 12px;
-  padding: 14px 18px;
-  color: var(--text);
+.tiles .card {
+  padding: 18px 22px;
   font-size: 14px;
 }
-.task:hover {
-  border-color: var(--field-hover);
-  background: var(--hover);
-  text-decoration: none;
+.tiles .row {
+  color: #435977;
+  font-size: 15px;
 }
 .symbol {
   border-radius: 11px;
@@ -312,39 +292,32 @@ const options = computed(() => ({
   height: 36px;
   display: grid;
   place-items: center;
-  background: var(--blue-soft);
-  color: var(--blue-ink);
+  background: #e7efff;
+  color: #185cde;
 }
 .leave {
-  color: var(--green-ink);
-  background: var(--green-soft);
+  color: #0a8375;
+  background: #ddf7f1;
 }
 .adjust {
-  color: var(--violet-ink);
-  background: var(--violet-soft);
+  color: #7051c6;
+  background: #f1ebff;
 }
-.task strong {
-  display: block;
-  color: var(--navy);
-  font-size: 23px;
-  line-height: 1.15;
-  margin-top: 4px;
+.tiles strong {
+  display: inline-block;
+  font-size: 30px;
+  margin: 5px 6px 0 0;
   font-variant-numeric: tabular-nums;
 }
-.task small { margin-left: 5px; font-weight: 500; }
-.today { border-inline-start: 4px solid #557fc5; }
 .overview {
   font-size: 14px;
 }
-.recent {
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-}
-.recent .empty,
+.overview .card > .muted,
 .line {
-  padding: 12px 0;
+  padding-top: 15px;
+  margin-top: 15px;
   border-top: 1px solid var(--line);
 }
-.recent .card > :nth-child(2) { margin-top: 13px; }
 .line {
   color: var(--navy);
 }
@@ -356,20 +329,61 @@ const options = computed(() => ({
 .totals {
   font-size: 13px;
   justify-content: space-evenly;
-  color: var(--muted);
+  color: #536580;
 }
 .totals b {
-  color: var(--text);
+  color: #173763;
   margin-left: 4px;
 }
+@media (max-width: 1000px) {
+  .tiles .card {
+    padding: 14px;
+  }
+  .tiles .row {
+    gap: 6px;
+    font-size: 14px;
+  }
+}
 @media (max-width: 640px) {
-  .dashboard { gap: 12px; }
-  .recent, .employee-overview { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .tiles { grid-template-columns: repeat(auto-fit, minmax(min(133px, 100%), 1fr)); gap: 8px; }
-  .task { grid-template-columns: auto minmax(0, 1fr); padding: 11px 10px; gap: 8px; font-size: 13px; }
-  .task .symbol { width: 30px; height: 30px; }
-  .task > svg { display: none; }
-  .task strong { font-size: 20px; }
-  .line { font-size: 13px; }
+  .welcome {
+    padding: 17px;
+    gap: 8px;
+  }
+  .welcome h2 {
+    font-size: 18px;
+  }
+  .welcome .button {
+    font-size: 13px;
+    padding: 8px 10px;
+    min-height: 38px;
+  }
+  .tiles {
+    gap: 7px;
+  }
+  .tiles .card {
+    padding: 11px 7px;
+    font-size: 12px;
+  }
+  .tiles .row {
+    gap: 7px;
+    font-size: 12px;
+    justify-content: center;
+  }
+  .tiles .push {
+    display: none;
+  }
+  .symbol {
+    display: none;
+  }
+  .tiles strong {
+    font-size: 22px;
+    margin-top: 3px;
+  }
+  .tiles .card {
+    text-align: center;
+  }
+  .line {
+    font-size: 13px;
+  }
 }
 </style>

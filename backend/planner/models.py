@@ -302,7 +302,7 @@ class StaffingDemand(models.Model):
 
 
 class WorkPreference(models.Model):
-    """근무 요청"""
+    """날짜별 요청 (선호·회피·휴무 선호·불가)"""
 
     id = models.BigAutoField(primary_key=True)
     employee = models.ForeignKey(
@@ -325,6 +325,36 @@ class WorkPreference(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=Q(weight__gte=0), name="ck_work_preference_1"
+            ),
+        ]
+
+
+class AvailabilityPattern(models.Model):
+    """직원 근무 가능 패턴: 적용 기간 동안 매주 해당 요일에 근무 가능한 시간대.
+    종료가 시작 이하이면 다음 날까지 이어진다 (00:00~00:00 은 하루 전체).
+    패턴이 없는 날은 근무 불가로 계산한다."""
+
+    id = models.BigAutoField(primary_key=True)
+    employee = models.ForeignKey(
+        "Employee", on_delete=models.PROTECT, db_column="employee_id"
+    )
+    weekday = models.SmallIntegerField()
+    start_time = models.TimeField()
+    end_time = models.TimeField()
+    effective_from = models.DateField()
+    effective_to = models.DateField(null=True, blank=True)
+
+    class Meta:
+        db_table = "availability_pattern"
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(weekday__gte=0, weekday__lte=6),
+                name="ck_availability_pattern_weekday",
+            ),
+            models.CheckConstraint(
+                condition=Q(effective_to__isnull=True)
+                | Q(effective_to__gte=F("effective_from")),
+                name="ck_availability_pattern_period",
             ),
         ]
 
@@ -619,13 +649,6 @@ class Post(models.Model):
 
     id = models.BigAutoField(primary_key=True)
     author = models.ForeignKey("User", on_delete=models.PROTECT, db_column="author_id")
-    workplace = models.ForeignKey(
-        "Workplace", on_delete=models.PROTECT, null=True, blank=True, db_column="workplace_id"
-    )
-    category = models.CharField(
-        max_length=12, choices=[("discussion", "소통"), ("notice", "공지")],
-        default="discussion",
-    )
     title = models.CharField(max_length=150)
     content = models.TextField()
     created_at = models.DateTimeField(default=timezone.now)

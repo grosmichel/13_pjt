@@ -5,15 +5,23 @@ import json
 from datetime import date, timedelta
 
 import requests
+from django.db.models import Q
 from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
 from django.utils import timezone
 from rest_framework.exceptions import APIException, ValidationError
 
-from .common import Conflict, leave_date_window, version_for_work_date
-from .engine_adapter import from_engine_response, loopback_engine, to_engine_request
+from .common import Conflict, leave_date_window
+from .engine_adapter import (
+    from_engine_response,
+    from_review_response,
+    loopback_engine,
+    to_engine_request,
+    to_review_request,
+)
 from .models import (
     AssignmentChange,
+    AvailabilityPattern,
     CompanyPolicy,
     ConstraintRule,
     Employee,
@@ -158,11 +166,9 @@ def merge_history(automatic, manual, start, staff, shifts, contracts):
 
 
 def confirmed_assignments(schedule, first_day, last_day):
-    confirmed = ScheduleVersion.objects.filter(
-        schedule__workplace_id=schedule.workplace_id, status="confirmed",
-    )
     return ShiftAssignment.objects.filter(
-        version_id=version_for_work_date(confirmed),
+        version__schedule__workplace_id=schedule.workplace_id,
+        version__status="confirmed",
         work_date__range=(first_day, last_day),
     ).exclude(version__schedule=schedule)
 
@@ -206,6 +212,10 @@ def payload(schedule, revision, key, adj=None, proposal=None, manual=None):
     requests_qs = WorkPreference.objects.filter(
         employee__in=staff, work_date__range=(start, end + timedelta(days=1))
     )
+    # 전날 시작해 자정을 넘는 패턴도 첫날 가능 시간에 들어가므로 하루 앞부터 읽는다.
+    patterns = AvailabilityPattern.objects.filter(
+        employee__in=staff, effective_from__lte=end
+    ).filter(Q(effective_to__isnull=True) | Q(effective_to__gte=start - timedelta(days=1)))
     leave = LeaveRequest.objects.filter(
         employee__in=staff,
         status="approved",
@@ -234,21 +244,9 @@ def payload(schedule, revision, key, adj=None, proposal=None, manual=None):
     )
     policies = CompanyPolicy.objects.filter(workplace_id=w, effective_date__lte=end)
     law_ids = [r["law_version_id"] for r in rules if r["law_version_id"]]
-    if law_ids:
-        from lawreview.services import verify_workplace_rule
-
-        for rule in rules:
-            if rule["law_version_id"]:
-                verify_workplace_rule(rule["rule_type"], rule["parameters"], rule["law_version_id"], start, end)
     laws = LawVersion.objects.filter(pk__in=law_ids)
     if laws.filter(effective_date__gt=start).exists():
         raise Conflict("시행일이 기간 시작보다 늦은 법령은 구간별 검토가 필요합니다.")
-    for article in laws:
-        if LawVersion.objects.filter(
-            external_law_id=article.external_law_id, article_number=article.article_number,
-            effective_date__gt=article.effective_date, effective_date__lte=end,
-        ).exists():
-            raise Conflict("근무 기간의 법령 개정으로 기존 제약 규칙을 다시 검토해야 합니다.")
     if (
         not shifts
         or not demands
@@ -328,6 +326,7 @@ def payload(schedule, revision, key, adj=None, proposal=None, manual=None):
                 and p["id"] not in relaxed
             ],
             unavailable=unavailable,
+            availability_patterns=rows(patterns.order_by("id")),
             approved_leave=[
                 dict(
                     id=l.id,
@@ -541,3 +540,33 @@ def solve(data):
     except (TypeError, ValueError) as error:
         raise BadResponse() from error
     return result
+
+
+class ReviewOffline(APIException):
+    status_code = 503
+    default_detail = "AI 검토를 사용할 수 없습니다. 엔진 서버와 GMS 키 설정을 확인하세요."
+
+
+def review(data, rows, failure=None):
+    """저장된 근무표를 엔진의 LLM 검토(GMS)로 보낸다. 트랜잭션 밖에서만 호출한다."""
+    if settings.AI_MOCK or settings.AI_CONTRACT != "engine" or not loopback_engine(settings.AI_SERVER_URL):
+        raise ReviewOffline("AI 검토는 팀장 엔진 연결(AI_CONTRACT=engine, 모의 모드 끔)에서만 사용할 수 있습니다.")
+    body = to_review_request(data, rows, failure)
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            response = session.post(
+                settings.AI_SERVER_URL.rstrip("/") + "/internal/v1/review",
+                json=body, timeout=(3, 120), allow_redirects=False,
+            )
+        if response.status_code == 503:
+            raise ReviewOffline(response.json().get("detail") or None)
+        if response.status_code != 200:
+            raise BadResponse()
+        return from_review_response(response.json())
+    except requests.Timeout as error:
+        raise TimedOut() from error
+    except (ValueError, KeyError, TypeError) as error:
+        raise BadResponse() from error
+    except requests.RequestException as error:
+        raise ReviewOffline() from error

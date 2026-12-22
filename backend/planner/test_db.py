@@ -33,7 +33,8 @@ pytestmark = pytest.mark.django_db
 
 def test_migrated_tables():
     models = list(apps.get_app_config("planner").get_models())
-    assert len(models) == 26
+    # ERD 26개 + 팀 합의로 추가한 근무 가능 패턴(availability_pattern)
+    assert len(models) == 27
     foreign = 0
     with connection.cursor() as cursor:
         for model in models:
@@ -46,7 +47,7 @@ def test_migrated_tables():
             assert all(c.name in constraints for c in meta.constraints)
             for constraint in constraints.values():
                 foreign += bool(constraint["foreign_key"])
-    assert foreign == 44  # 원본 43개와 게시글의 사업장 FK
+    assert foreign == 44  # availability_pattern.employee_id 추가
 
 
 def test_negative_and_duplicate_protected_and_cascading():

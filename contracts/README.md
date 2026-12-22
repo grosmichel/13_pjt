@@ -1,11 +1,5 @@
 # Django와 팀장 서버의 연동 초안
 
-현재 어댑터는 실제 GENERATE 응답의 부족 슬롯을 요청의 날짜·교대·최소 수요와 대조해 저장한다. 엔진의 해제·추가 근무·휴게 수정 제안은 개수만 전달하므로 Django의 승인·동의 대상은 생성되지 않는다. [최신 ZIP 비교와 검증](../docs/TeamIntegration.md)
-
-2026-12-22 로컬 HTTP 재검증에서 OpenAPI 200과 합성 GENERATE의 200·OPTIMAL·배정 33건을 확인했다. 같은 엔진이 REPAIR와 LEAVE_CHECK에는 501을 반환했다. 팀장 연동 항목은 내부 인증, 두 미지원 연산, 적용 법령과 규칙의 확인 응답이다. [법령 변수 계약](LAW_RULES.md) · [검증 기록](../docs/Verification.md)
-
-역할별 화면 작업의 격리 Django→실제 엔진 재확인에서 하루 목표·최소 인원 각 1명인 합성 수요에 2배정이 돌아왔다. Django는 실제 실행 초안(201)으로 저장했고, 확정 요청은 409였다. 팀 확인 항목에는 목표 인원 초과 배정의 허용 여부와 요청·응답에서 이를 제어하는 필드를 추가한다.
-
 ## 팀장 ZIP의 최초 생성 연결
 
 `README.zip`의 Django 쪽 입력·응답 매핑을 `planner/engine_adapter.py`에 반영했다. 동일 장비의 권한이 제한된 실험 환경에서 팀장 엔진을 기동한 뒤 Django `.env`에 `APP_MODE=demo`, `AI_MOCK=0`, `AI_CONTRACT=engine`, `AI_SERVER_URL=http://127.0.0.1:8001`을 설정한다. 엔진 경로는 기존 `POST /internal/v1/solve`다. 기본 모의 시연은 `AI_MOCK=1`로 유지되며 `AI_CONTRACT=draft`는 기존 웹 초안 계약이다.
@@ -61,7 +55,7 @@ curl -sS -i -H 'Content-Type: application/json' \
 
 ## 법령
 
-`python manage.py refresh_laws 2027-01-04 2027-01-31`은 Django에서 국가법령정보센터의 목록과 본문 API에 직접 연결한다. 수집 인증은 `LAW_API_OC`이며 웹의 계산 모의 모드와 별개다. [법령 변수 계약](LAW_RULES.md)
+`python manage.py refresh_laws 2027-01-04 2027-01-31`은 팀장 서버의 POST /internal/v1/laws/refresh에 start_date, end_date, versions를 전달한다. 모의 모드에서는 연결하지 않는다. 응답 status는 REVIEW_REQUIRED 또는 VERIFIED, articles는 비어 있지 않은 배열이다. 각 조문에 external_law_id(001872 또는 003058), law_name, article_number, content, effective_date, source_url이 필요하다. API 인증값이 포함된 주소를 피하기 위해 출처는 쿼리 없는 국가법령정보센터 HTTPS 공개 링크만 허용한다. 수집 시각은 Django에서 기록한다.
 
 동일 법령·조문·시행일에 다른 본문이 오면 전체 저장을 롤백한다. VERIFIED라는 문자열만으로 운영 승인하지 않는다. 서버 상태와 시행일별 최신성 대조, /internal/v1/laws/validate, 개정 구간의 분할, 관리자 검토 증빙 저장은 통합 대기다.
 

@@ -26,7 +26,7 @@ async function accept() {
     const { data } = await api.post('auth/invitations/accept/', { token: token.value.trim() })
     sessionStorage.removeItem(savedToken)
     store.choose(data)
-    await router.replace(data.role === 'manager' ? '/dashboard' : '/my-schedule')
+    await router.replace('/dashboard')
   } catch (cause) {
     error.value = explain(cause)
   } finally {

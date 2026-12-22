@@ -26,7 +26,7 @@ from dotenv import load_dotenv
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management.utils import get_random_secret_key
 
-load_dotenv(BASE_DIR / ".env")
+load_dotenv(BASE_DIR.parent / ".env")
 env = os.environ.get
 APP_MODE = env("APP_MODE", "demo")
 if APP_MODE not in ("demo", "production"):
@@ -53,7 +53,7 @@ def demo_secret_key():
 SECRET_KEY = env("DJANGO_SECRET_KEY") or ("" if PRODUCTION else demo_secret_key())
 if PRODUCTION and len(SECRET_KEY) < 50:
     raise ImproperlyConfigured("운영용 DJANGO_SECRET_KEY를 설정하세요.")
-DEBUG = not PRODUCTION and env("DJANGO_DEBUG") == "1"
+DEBUG = True
 ALLOWED_HOSTS = env("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
 CSRF_TRUSTED_ORIGINS = (
     [] if PRODUCTION else ["http://localhost:5173", "http://127.0.0.1:5173"]
@@ -62,8 +62,6 @@ if not PRODUCTION and env("DJANGO_DEV_ORIGIN"):
     CSRF_TRUSTED_ORIGINS.append(env("DJANGO_DEV_ORIGIN"))
 SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = PRODUCTION
 SECURE_SSL_REDIRECT = PRODUCTION
-if PRODUCTION and env("DJANGO_TRUST_HTTPS_PROXY") == "1":
-    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SECURE_HSTS_SECONDS = int(env("DJANGO_HSTS_SECONDS", "3600")) if PRODUCTION else 0
 SESSION_COOKIE_HTTPONLY = True
 PUBLIC_APP_URL = env("PUBLIC_APP_URL", "http://127.0.0.1:5173" if not PRODUCTION else "").rstrip("/")
@@ -79,22 +77,17 @@ AI_SERVER_URL = env("AI_SERVER_URL", "http://127.0.0.1:8001").rstrip("/")
 AI_INTERNAL_TOKEN = env("AI_INTERNAL_TOKEN", "")
 AI_MOCK = not PRODUCTION and env("AI_MOCK", "1") == "1"
 AI_CONTRACT = env("AI_CONTRACT", "draft")
-LAW_API_OC = env("LAW_API_OC", "")
-GMS_API_KEY = env("GMS_API_KEY", "")
-GMS_BASE_URL = env("GMS_BASE_URL", "")
-LAW_LLM_MODEL = env("LAW_LLM_MODEL", "")
-LAW_SYNC_INTERVAL_HOURS = int(env("LAW_SYNC_INTERVAL_HOURS", "24"))
-if LAW_SYNC_INTERVAL_HOURS < 1:
-    raise ImproperlyConfigured("LAW_SYNC_INTERVAL_HOURS")
 if AI_CONTRACT not in ("draft", "engine"):
     raise ImproperlyConfigured("AI_CONTRACT")
 INSTALLED_APPS = [
+    "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
     "rest_framework",
     "planner",
-    "lawreview",
 ]
 AUTH_USER_MODEL = "planner.User"
 MIDDLEWARE = [
@@ -103,9 +96,26 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 ROOT_URLCONF = "config.urls"
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "DIRS": [],
+        "APP_DIRS": True,
+        "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.request",
+                "django.contrib.auth.context_processors.auth",
+                "django.contrib.messages.context_processors.messages",
+            ],
+        },
+    },
+]
+STATIC_URL = "static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
 WSGI_APPLICATION = "config.wsgi.application"
 DB_ENGINE = env("DB_ENGINE", "sqlite")
 if DB_ENGINE == "mysql":

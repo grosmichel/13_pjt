@@ -6,7 +6,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
-from .common import Conflict, version_for_work_date
+from .common import Conflict
 from .models import (
     EmploymentContract,
     LeaveGrant,
@@ -70,7 +70,7 @@ def planned_assignments(employee, start, end):
             employee=employee,
             shift__workplace_id=employee.workplace_id,
             work_date__range=dates,
-            version_id=version_for_work_date(selected),
+            version__in=selected,
         )
         .select_related("version", "shift")
         .order_by("work_date", "id")

@@ -149,7 +149,7 @@ function download(kind) {
 }
 .inventory a {
   padding: 12px;
-  background: var(--raised);
+  background: #f1f5fb;
   border-radius: 8px;
   display: flex;
   justify-content: space-between;

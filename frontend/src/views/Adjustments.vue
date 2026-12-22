@@ -347,7 +347,7 @@ function respond(c, decision) {
             <thead>
               <tr>
                 <th>대안</th>
-                <th>목표 충족률</th>
+                <th>권장 인원 충족률</th>
                 <th>목표 미달 합계</th>
                 <th>남은 선호 위반 가중합</th>
                 <th>동의 완료 / 대상</th>

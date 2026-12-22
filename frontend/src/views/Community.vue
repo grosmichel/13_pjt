@@ -8,15 +8,12 @@ const route = useRoute(),
   router = useRouter(),
   s = useStore()
 const id = route.params.id,
-  workplaceBoard = route.path.startsWith('/workplace-board'),
-  boardPath = workplaceBoard ? '/workplace-board' : '/community',
-  create = route.path === boardPath + '/create'
-const listUrl = workplaceBoard ? 'workplaces/' + s.workplace.id + '/posts/' : 'posts/'
-const url = listUrl + (id ? id + '/' : ''),
+  create = route.path === '/community/create'
+const url = 'posts/' + (id ? id + '/' : ''),
   comments = url + 'comments/'
 const rows = ref([]),
   post = ref(null),
-  draft = ref(create ? { title: '', content: '', category: 'discussion' } : null)
+  draft = ref(create ? { title: '', content: '' } : null)
 const reply = ref(''),
   edit = ref(null),
   busy = ref(false),
@@ -42,7 +39,7 @@ async function load() {
 function save() {
   run(async () => {
     const result = await api({ url, method: create ? 'post' : 'patch', data: draft.value })
-    if (create) return router.replace(boardPath + '/' + result.data.id)
+    if (create) return router.replace('/community/' + result.data.id)
     draft.value = null
     await load()
   })
@@ -62,7 +59,7 @@ function remove(row) {
   if (!confirm(row ? '댓글을 삭제할까요?' : '게시글과 모든 댓글을 삭제할까요?')) return
   run(async () => {
     await api.delete(row ? comments + row.id + '/' : url)
-    if (!row) return router.replace(boardPath)
+    if (!row) return router.replace('/community')
     edit.value = null
     await load()
   })
@@ -73,15 +70,8 @@ onMounted(() => run(load))
 <template>
   <div class="stack">
     <Feedback :busy :error />
-    <router-link v-if="id || create" :to="boardPath">← 목록으로</router-link>
-    <router-link v-else-if="workplaceBoard" :to="s.manager ? '/schedules' : '/my-schedule'">← {{ s.manager ? '근무표 관리' : '내 근무표' }}</router-link>
+    <router-link v-if="id || create" to="/community">← 목록으로</router-link>
     <form v-if="draft" @submit.prevent="save" class="card stack">
-      <label v-if="workplaceBoard && s.manager">게시글 유형
-        <select v-model="draft.category">
-          <option value="discussion">근무 소통</option>
-          <option value="notice">사업장 공지</option>
-        </select>
-      </label>
       <label
         >제목<input
           required
@@ -109,7 +99,7 @@ onMounted(() => run(load))
         <small class="muted">{{ post.author_name }} · {{ when(post.created_at) }}</small>
         <p>{{ post.content }}</p>
         <div v-if="s.user.id === post.author_id" class="row">
-          <button class="secondary" @click="draft = { title: post.title, content: post.content, category: post.category }">
+          <button class="secondary" @click="draft = { title: post.title, content: post.content }">
             글 수정
           </button>
           <button class="danger" :disabled="busy" @click="remove()">글 삭제</button>
@@ -150,21 +140,19 @@ onMounted(() => run(load))
       <form class="row" @submit.prevent="run(load)">
         <input v-model.trim="q" placeholder="본문 검색" aria-label="본문 검색" />
         <button class="secondary" :disabled="busy">검색</button>
-        <router-link v-if="workplaceBoard" to="/community">공개 커뮤니티</router-link>
-        <router-link v-if="workplaceBoard && !s.manager" to="/datasets">근무 사례 추천</router-link>
-        <button type="button" class="push" @click="router.push(boardPath + '/create')">글쓰기</button>
+        <button type="button" class="push" @click="router.push('/community/create')">글쓰기</button>
       </form>
       <p v-if="!rows.length && !busy" class="muted">표시할 게시글이 없습니다.</p>
-      <router-link class="reply stack" v-for="r in rows" :key="r.id" :to="boardPath + '/' + r.id">
+      <router-link class="reply stack" v-for="r in rows" :key="r.id" :to="'/community/' + r.id">
         <strong>{{ r.title }} · 댓글 {{ r.comment_count }}</strong>
-        <small class="muted">{{ r.category === 'notice' ? '공지 · ' : '' }}{{ r.author_name }} · {{ when(r.created_at) }}</small>
+        <small class="muted">{{ r.author_name }} · {{ when(r.created_at) }}</small>
       </router-link>
     </section>
   </div>
 </template>
 <style scoped>
 .reply {
-  border-top: 1px solid var(--line);
+  border-top: 1px solid #dae3ef;
   padding: 16px 0;
 }
 p,

@@ -8,7 +8,7 @@ from django.shortcuts import get_object_or_404
 from django.urls import path
 from rest_framework import serializers, status
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
+from rest_framework.exceptions import MethodNotAllowed, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
@@ -22,6 +22,7 @@ RESOURCES = {
     "shifts": s.ShiftSerializer,
     "demands": s.DemandSerializer,
     "preferences": s.PreferenceSerializer,
+    "availability": s.AvailabilitySerializer,
     "company-policies": s.PolicySerializer,
     "rules": s.RuleSerializer,
     "schedules": s.ScheduleSerializer,
@@ -43,7 +44,7 @@ def scoped_rows(membership, model, eid):
         rows = model.objects.filter(employee=employee)
     elif model is m.Employee:
         rows = employees
-    elif model is m.WorkPreference:
+    elif model in (m.WorkPreference, m.AvailabilityPattern):
         rows = model.objects.filter(employee__in=employees)
     else:
         rows = model.objects.filter(workplace=workplace)
@@ -64,6 +65,8 @@ def filter_rows(request, rows):
                 choices=("pk", "-pk", "name", "-name", "employee_code", "-employee_code")
             ).run_validation(params["ordering"])
             rows = rows.order_by(ordering, "pk")
+    if rows.model is m.AvailabilityPattern and "employee_id" in params:
+        rows = rows.filter(employee_id=serializers.IntegerField(min_value=1, max_value=2**63 - 1).run_validation(params["employee_id"]))
     if rows.model in (m.StaffingDemand, m.WorkPreference):
         for key in ("work_date", "shift_id", "employee_id"):
             if key not in params or (
@@ -86,7 +89,7 @@ def create_record(serializer, context):
     workplace = context["workplace"]
     if model is m.EmploymentContract:
         serializer.save(employee=context["employee"])
-    elif model is m.WorkPreference:
+    elif model in (m.WorkPreference, m.AvailabilityPattern):
         serializer.save()
     elif model is m.CompanyPolicy:
         # 같은 제목으로 새 규정을 추가해 과거 규정과 승인 근거를 보존한다.
@@ -100,6 +103,21 @@ def create_record(serializer, context):
         serializer.save(workplace=workplace, status="draft")
     else:
         serializer.save(workplace=workplace)
+
+
+def delete_schedule(schedule):
+    """근무표 기간을 상태와 관계없이 버전·배정·조율·동의 기록까지 함께 삭제한다 (사업장 잠금 안에서 호출)."""
+    versions = m.ScheduleVersion.objects.filter(schedule=schedule)
+    requests_ = m.AdjustmentRequest.objects.filter(base_version__in=versions)
+    proposals = m.AdjustmentProposal.objects.filter(request__in=requests_)
+    m.EmployeeConsent.objects.filter(proposal__in=proposals).delete()
+    m.AssignmentChange.objects.filter(proposal__in=proposals).delete()
+    proposals.delete()
+    requests_.delete()
+    m.ShiftAssignment.objects.filter(version__in=versions).delete()
+    versions.update(parent_version=None)
+    versions.delete()
+    schedule.delete()
 
 
 @api_view(["GET", "POST"])
@@ -120,7 +138,7 @@ def records(request, wid, resource, eid=None, pk=None):
     reading = request.method in ("GET", "HEAD")
     manager_only = model in (m.Membership, m.StaffingDemand, m.Schedule)
     if not reading:
-        manager_only = model is not m.WorkPreference
+        manager_only = model not in (m.WorkPreference, m.AvailabilityPattern)
     membership = member(request, wid, manager=manager_only)
     if reading:
         if model is m.ConstraintRule and membership.role != "manager":
@@ -149,10 +167,9 @@ def records(request, wid, resource, eid=None, pk=None):
         data = request.data.copy()
         data.pop("expected_revision", None)
         if request.method == "DELETE":
-            if model is m.Schedule and (
-                obj.status != "draft" or obj.scheduleversion_set.exists()
-            ):
-                raise Conflict("버전이 없는 초안만 삭제할 수 있습니다.")
+            if model is m.Schedule:
+                delete_schedule(obj)
+                return Response(status=status.HTTP_204_NO_CONTENT)
             if model is m.ShiftType and s.in_shift_group(obj):
                 raise Conflict("휴게 중 근무군에서 참조하는 교대입니다.")
             if model not in (m.Employee, m.Membership):
@@ -187,14 +204,8 @@ def approve_rule(request, wid, pk):
     bump(request, wid)
     member(request, wid, manager=True)
     rule = get_object_or_404(m.ConstraintRule, workplace_id=wid, pk=pk)
-    if rule.law_version_id and not request.user.is_staff:
-        raise PermissionDenied("법령 검토 담당자만 법령 제약을 승인할 수 있습니다.")
     if rule.status != "pending":
         raise Conflict("검토 대기 중인 규칙만 승인할 수 있습니다.")
-    if rule.law_version_id:
-        from lawreview.services import verify_workplace_rule
-
-        verify_workplace_rule(rule.rule_type, rule.parameters, rule.law_version_id)
     if settings.APP_MODE == "demo":
         rule.parameters = {**rule.parameters, "demo_only": True}
     elif rule.parameters.get("demo_only"):

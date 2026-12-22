@@ -5,7 +5,8 @@ export const titles = {
   contracts: '근로계약',
   shifts: '교대',
   demands: '수요',
-  preferences: '근무 요청',
+  preferences: '날짜별 요청',
+  availability: '근무 가능 시간',
   'company-policies': '회사 규정',
   rules: '실행 규칙',
   'law-versions': '법령 원문',
@@ -41,7 +42,7 @@ export const fields = {
     ['work_date', '근무일', 'date'],
     ['shift_id', '교대', 'shifts'],
     ['minimum_staff', '최소 인원', 'number', 1],
-    ['target_staff', '목표 인원', 'number', 1],
+    ['target_staff', '권장 인원', 'number', 1],
     ['skill_requirements', '필수 자격과 인원 (예시 {"general":1})', 'json', '{}'],
   ],
   preferences: [
@@ -62,6 +63,14 @@ export const fields = {
     ['shift_id', '교대', 'shifts', null, true],
     ['weight', '가중치', 'number', 1],
     ['relaxable', '조율 가능', 'bool', false],
+  ],
+  availability: [
+    ['employee_id', '직원', 'employees'],
+    ['weekday', '요일', { 0: '월', 1: '화', 2: '수', 3: '목', 4: '금', 5: '토', 6: '일' }, '0'],
+    ['start_time', '시작', 'time'],
+    ['end_time', '종료 (시작 이하면 다음 날)', 'time'],
+    ['effective_from', '적용 시작일', 'date'],
+    ['effective_to', '적용 종료일', 'date', null, true],
   ],
   'company-policies': [
     ['title', '제목'],

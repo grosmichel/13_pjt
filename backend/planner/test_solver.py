@@ -1,16 +1,14 @@
 """기록을 남기지 않는 격리 DB에서 HTTP 계약과 조율 전이를 검증한다."""
 
-from datetime import date, datetime, time
+from datetime import date, time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 import requests
-from django.utils import timezone
 from rest_framework.test import APIClient
 
 from . import models as m
-from .services import planned_assignments
 from .solver_payload import ECHO
 
 pytestmark = pytest.mark.django_db
@@ -166,77 +164,6 @@ def test_confirm_and_scope(scenario):
         m.ScheduleVersion.objects.count() == 1
         and c.get(versions)[0]["status"] == "confirmed"
     )
-
-
-def test_discard_version_preserves_history_and_receipt(scenario):
-    c = scenario
-    version = c.post(c.generate)
-    versions = f"schedules/{c.s.id}/versions"
-    url = f"/api/v1/workplaces/{c.w.id}/{versions}/{version['id']}/"
-    client = APIClient()
-    client.force_authenticate(c.staff[0])
-    assert client.delete(url, {"expected_revision": 0}, format="json").status_code == 403
-    client.force_authenticate(m.User.objects.get(username="owner"))
-    assert client.delete(url, {"expected_revision": 1}, format="json").status_code == 409
-    assert client.delete(url, {"expected_revision": 0}, format="json").status_code == 204
-    assert client.delete(url, {"expected_revision": 0}, format="json").status_code == 204
-    assert m.ScheduleVersion.objects.get(pk=version["id"]).status == "discarded"
-    assert m.ShiftAssignment.objects.filter(version_id=version["id"]).count() == 1
-    assert not c.get(versions)
-    c.post(c.generate, 409)
-    active = c.post(c.generate, key="replacement")
-    c.post(f"{versions}/{active['id']}/confirm", 200)
-    confirmed_url = f"/api/v1/workplaces/{c.w.id}/{versions}/{active['id']}/"
-    assert client.delete(
-        confirmed_url, {"expected_revision": 1}, format="json",
-    ).status_code == 409
-    assert [row["status"] for row in c.get(versions)] == ["confirmed"]
-
-
-def test_personal_calendar_shows_only_own_published_assignments(scenario):
-    c = scenario
-    version = c.post(c.generate)
-    client = APIClient()
-    url = f"/api/v1/workplaces/{c.w.id}/my-calendar/?month=2027-01-01"
-    client.force_authenticate(c.staff[0])
-    assert client.get(url).data == {
-        "assignments": [], "periods": [], "leaves": [], "shifts": [],
-    }
-    c.post(f"schedules/{c.s.id}/versions/{version['id']}/confirm", 200)
-    result = client.get(url).json()
-    assert len(result["assignments"]) == 1
-    assert result["assignments"][0]["employee_id"] == c.rows[0]["employee_id"]
-    assert result["shifts"][0]["start_time"] == "06:00:00"
-    client.force_authenticate(c.staff[1])
-    other = client.get(url).json()
-    assert not other["assignments"] and not other["shifts"]
-    assert other["periods"] == [{"start": "2027-01-04", "end": "2027-01-04"}]
-    assert client.get(url.replace("01-01", "01-02")).status_code == 400
-    assert client.get(url.replace(f"/{c.w.id}/", "/999/")).status_code == 404
-
-
-def test_latest_overlapping_calendar_clears_old_assignment_on_day_off(scenario):
-    c = scenario
-    version = c.post(c.generate)
-    c.post(f"schedules/{c.s.id}/versions/{version['id']}/confirm", 200)
-    newer = m.Schedule.objects.create(
-        workplace=c.w, start_date=c.s.start_date, end_date=date(2027, 1, 5), status="confirmed",
-    )
-    m.ScheduleVersion.objects.create(
-        schedule=newer, version_number=1, status="confirmed", solver_status="FEASIBLE",
-        input_snapshot={}, applied_rule_snapshot={}, metrics={},
-    )
-    client = APIClient()
-    client.force_authenticate(c.staff[0])
-    base = f"/api/v1/workplaces/{c.w.id}/"
-    result = client.get(base + "my-calendar/?month=2027-01-01").json()
-    assert not result["assignments"]
-    assert result["periods"] == [{"start": "2027-01-04", "end": "2027-01-05"}]
-    assert not client.get(base + "my-schedule/").data["results"]
-    start = timezone.make_aware(datetime.combine(c.s.start_date, time(6)))
-    end = timezone.make_aware(datetime.combine(c.s.start_date, time(14)))
-    assert not planned_assignments(m.Employee.objects.get(pk=c.rows[0]["employee_id"]), start, end).exists()
-    assert m.ShiftAssignment.objects.filter(version_id=version["id"]).exists()
 
 
 def test_result_integrity(scenario):

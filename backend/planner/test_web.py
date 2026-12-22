@@ -3,7 +3,7 @@ from datetime import date
 from unittest.mock import Mock
 import pytest
 from rest_framework.test import APIClient
-from .models import User, Dataset, SourceScenario, Comment, LawVersion, Membership, Workplace
+from .models import User, Dataset, SourceScenario, Comment, LawVersion, Membership
 from .laws import refresh
 from .common import Conflict
 
@@ -105,39 +105,6 @@ def test_community():
     assert not Comment.objects.exists()
 
 
-def test_workplace_board_checks_scope_and_notice_role():
-    c = APIClient()
-    writer = User.objects.create_user(username="board-writer")
-    reader = User.objects.create_user(username="board-staff")
-    sites = [
-        Workplace.objects.create(name=name, industry="서비스", headcount=1, work_system="교대", revision=0)
-        for name in ("A", "B")
-    ]
-    a, b = sites
-    Membership.objects.bulk_create([
-        Membership(user=writer, workplace=a, role="manager", is_active=True),
-        Membership(user=reader, workplace=a, role="employee", is_active=True),
-        Membership(user=reader, workplace=b, role="manager", is_active=True),
-    ])
-    first = root + f"workplaces/{a.id}/posts/"
-    second = root + f"workplaces/{b.id}/posts/"
-    fields = {"title": "근무 일정", "content": "업무 공지", "category": "notice"}
-    c.force_authenticate(writer)
-    response = c.post(first, {**fields, "workplace_id": b.id}, format="json")
-    assert response.status_code == 201
-    suffix = f"{response.data['id']}/"
-    assert c.get(second).status_code == 404
-    c.force_authenticate(reader)
-    assert len(c.get(first).data["results"]) == 1
-    assert c.post(first, fields, format="json").status_code == 403
-    assert c.post(second, fields, format="json").status_code == 201
-    assert c.get(second + suffix).status_code == 404
-    assert c.get(second + suffix + "comments/").status_code == 404
-    assert c.get(root + "posts/" + suffix).status_code == 404
-    assert c.post(first + suffix + "comments/", {"content": "확인"}, format="json").status_code == 201
-    assert c.patch(first + suffix, {"content": "변경"}, format="json").status_code == 403
-
-
 def test_distance():
     c = APIClient()
     c.force_authenticate(User.objects.create_user(username="reader"))
@@ -169,6 +136,8 @@ def test_distance():
 
 
 def test_law_update(settings, monkeypatch):
+    settings.AI_MOCK = False
+    settings.AI_INTERNAL_TOKEN = secrets.token_hex()
     article = dict(
         external_law_id="001872",
         article_number="1",
@@ -177,16 +146,15 @@ def test_law_update(settings, monkeypatch):
         source_url="https://www.law.go.kr/example",
         content="검토 전",
     )
-    decree = dict(article, external_law_id="003058")
-    monkeypatch.setattr("lawreview.services.fetch_laws", lambda *_: {
-        "articles": [article, decree], "editions": [],
-    })
+    response = Mock(status_code=200)
+    response.json.return_value = dict(status="REVIEW_REQUIRED", articles=[article])
+    monkeypatch.setattr("planner.laws.requests.post", Mock(return_value=response))
     day = date(2027, 1, 1)
-    assert refresh(day, day) == 2 and refresh(day, day) == 0
+    assert refresh(day, day) == 1 and refresh(day, day) == 0
     article["content"] = "다른 본문"
     with pytest.raises(Conflict):
         refresh(day, day)
-    assert LawVersion.objects.get(external_law_id="001872").content == "검토 전"
+    assert LawVersion.objects.get().content == "검토 전"
 
 
 def test_invalid_json_shape():

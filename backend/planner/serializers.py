@@ -247,7 +247,7 @@ class DemandSerializer(ScopedSerializer):
         shift_id = self.current(data, "shift_id")
         self.check_shift(shift_id)
         if self.current(data, "minimum_staff") > self.current(data, "target_staff"):
-            raise ValidationError("목표 인원은 최소 인원 이상이어야 합니다.")
+            raise ValidationError("권장 인원은 최소 인원 이상이어야 합니다.")
         if any(
             not k.strip() or k != k.strip()
             for k in self.current(data, "skill_requirements")
@@ -322,6 +322,59 @@ class PreferenceSerializer(ScopedSerializer):
         self.check_shift(shift_id)
         if kind.startswith("unavailable") and self.current(data, "relaxable"):
             raise ValidationError("근무 불가 조건은 완화할 수 없습니다.")
+        return data
+
+
+def own_employee(serializer, data):
+    """관리자는 사업장 직원을 지정하고, 직원은 본인 것만 작성한다 (날짜별 요청과 같은 규칙)."""
+    member = serializer.context["member"]
+    if member.role != "manager" and "employee_id" in data:
+        raise PermissionDenied("직원은 본인 것만 작성합니다. 직원 번호를 생략하세요.")
+    if serializer.instance and serializer.current(data, "employee_id") != serializer.instance.employee_id:
+        raise ValidationError("직원을 변경할 수 없습니다.")
+    employee_id = serializer.current(data, "employee_id")
+    employees = m.Employee.objects.filter(workplace=serializer.workplace, is_active=True)
+    if employee_id is None:
+        data["employee_id"] = get_object_or_404(employees, membership=member).pk
+    else:
+        get_object_or_404(employees, pk=employee_id)
+    return data["employee_id"]
+
+
+def pattern_span(start, end):
+    """(시작 분, 종료 분). 종료가 시작 이하이면 다음 날로 넘어간다."""
+    a = start.hour * 60 + start.minute
+    b = end.hour * 60 + end.minute
+    return a, b + 1440 if b <= a else b
+
+
+class AvailabilitySerializer(ScopedSerializer):
+    employee_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1, required=False)
+    weekday = serializers.IntegerField(min_value=0, max_value=6)
+    effective_to = serializers.DateField(allow_null=True, required=False)
+
+    class Meta:
+        model = m.AvailabilityPattern
+        fields = ("id", "employee_id", "weekday", "start_time", "end_time", "effective_from", "effective_to")
+
+    def validate(self, data):
+        employee_id = own_employee(self, data)
+        start, end = self.current(data, "start_time"), self.current(data, "end_time")
+        if start.second or end.second or start.microsecond or end.microsecond:
+            raise ValidationError("시각은 분 단위로 입력하세요.")
+        first, last = self.current(data, "effective_from"), self.current(data, "effective_to")
+        if last and last < first:
+            raise ValidationError("적용 종료일은 시작일 이후여야 합니다.")
+        a, b = pattern_span(start, end)
+        same = m.AvailabilityPattern.objects.filter(
+            employee_id=employee_id, weekday=self.current(data, "weekday")
+        ).exclude(pk=getattr(self.instance, "pk", None))
+        for other in same:
+            if (other.effective_to or date.max) < first or (last or date.max) < other.effective_from:
+                continue
+            x, y = pattern_span(other.start_time, other.end_time)
+            if a < y and x < b:
+                raise ValidationError("같은 요일·기간에 겹치는 근무 가능 시간이 있습니다.")
         return data
 
 

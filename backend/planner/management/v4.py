@@ -38,11 +38,7 @@ def columns(model):
             for f in fields
             if f.column in ("id", "username", "email", "password", "is_active")
         ]
-    # 게시판의 사업장 범위와 유형은 원본 v4 이후에 추가되었다.
-    return {
-        f.column: f for f in fields
-        if model._meta.db_table != "post" or f.column not in {"workplace_id", "category"}
-    }
+    return {f.column: f for f in fields}
 
 
 def check_expression(condition):
@@ -67,9 +63,16 @@ def check_expression(condition):
     return Q(**{left + suffix: int(right) if right.isdigit() else F(right)})
 
 
+# ERD(06_ERD.sql) 이후 팀 합의로 추가한 테이블. v4 원본에는 없으므로 ERD 대조에서 뺀다.
+ADDED_TABLES = {"availability_pattern"}
+
+
 def verify_schema(sql):
     require(hashlib.sha256(sql).hexdigest() == SQL_HASH, "06_ERD.sql 해시 불일치")
-    tables = {m._meta.db_table: m for m in apps.get_app_config("planner").get_models()}
+    tables = {
+        m._meta.db_table: m for m in apps.get_app_config("planner").get_models()
+        if m._meta.db_table not in ADDED_TABLES
+    }
     parts = re.findall(r"CREATE TABLE (\w+) \(\n(.*?)\n\) COMMENT=", sql.decode(), re.S)
     require(
         len(parts) == len(tables) == 26 and set(dict(parts)) == set(tables),

@@ -299,15 +299,15 @@ onMounted(() => search())
 }
 input::file-selector-button {
   cursor: pointer;
-  color: var(--blue-ink);
-  background: var(--blue-soft);
+  color: #214ea4;
+  background: #edf3fe;
   border-radius: 6px;
   border: 0;
   padding: 5px 10px;
   margin-right: 12px;
 }
 .recommend {
-  background: var(--raised);
+  background: #f0f6ff;
   padding: 18px;
   border-radius: 12px;
   align-items: flex-end;

@@ -18,7 +18,7 @@ from engine.rules.diagnostics import (
     fixed_ref,
     required_break,
 )
-from engine.rules.objectives import build_generate_objectives
+from engine.rules.objectives import build_generate_objectives, target_of
 
 # 회사 정책 기본값(휴식·연속근무). 법령 근거 규칙(일/주 최대, 휴게)은 기본 미적용(None)이며
 # 승인 규칙이 요청 rules 로 들어올 때만 적용한다 (엔진에 법령 값을 하드코딩하지 않는다).
@@ -28,6 +28,8 @@ DEFAULT_RULES = {
     "max_daily_minutes": None,
     "max_weekly_minutes": None,
     "break_tiers": None,
+    "weekly_rest_min_days": None,
+    "break_coverage_min": None,
 }
 DEFAULT_TIME_LIMIT_SECONDS = 60
 
@@ -66,8 +68,13 @@ def validate_request(request):
         shift_codes.add(s["code"])
         if s["end_minute"] <= s["start_minute"]:
             errors.append(f"근무 {s['code']}: end_minute 은 start_minute 보다 커야 합니다.")
+        if s["end_minute"] - s["start_minute"] > 24 * 60:
+            errors.append(f"근무 {s['code']}: 근무 길이는 24시간을 넘을 수 없습니다.")
         if s["end_minute"] - s["start_minute"] <= s["break_minutes"]:
             errors.append(f"근무 {s['code']}: 휴게시간이 근무시간 이상입니다.")
+        bs = s.get("break_start_minute")
+        if bs is not None and not (s["start_minute"] <= bs and bs + s["break_minutes"] <= s["end_minute"]):
+            errors.append(f"근무 {s['code']}: 휴게가 근무 시간 밖에 있습니다.")
 
     emp_ids = set()
     for e in request["employees"]:
@@ -80,15 +87,23 @@ def validate_request(request):
             errors.append(f"demands[{i}]: 없는 근무 코드 {dm['shift_code']}")
         if dm["date"] not in in_horizon:
             errors.append(f"demands[{i}]: 기간 밖 날짜 {dm['date']}")
+        if dm.get("target_count") is not None and dm["target_count"] < dm["required_count"]:
+            errors.append(f"demands[{i}]: 권장 인원은 최소 인원 이상이어야 합니다.")
 
     for i, av in enumerate(request.get("availability", [])):
         if av["emp_id"] not in emp_ids:
             errors.append(f"availability[{i}]: 없는 직원 {av['emp_id']}")
         if av["date"] not in in_horizon:
             errors.append(f"availability[{i}]: 기간 밖 날짜 {av['date']}")
-        for code in av.get("preferred_shift_codes", []):
+        for code in av.get("preferred_shift_codes", []) + av.get("avoided_shift_codes", []):
             if code not in shift_codes:
-                errors.append(f"availability[{i}]: 없는 선호 근무 코드 {code}")
+                errors.append(f"availability[{i}]: 없는 선호·회피 근무 코드 {code}")
+
+    for i, lv in enumerate(request.get("adjustable_leave", [])):
+        if lv["emp_id"] not in emp_ids:
+            errors.append(f"adjustable_leave[{i}]: 없는 직원 {lv['emp_id']}")
+        if lv["date"] not in in_horizon:
+            errors.append(f"adjustable_leave[{i}]: 기간 밖 날짜 {lv['date']}")
 
     for i, fx in enumerate(request.get("fixed_assignments", [])):
         if fx["emp_id"] not in emp_ids:
@@ -104,11 +119,18 @@ def validate_request(request):
 
 # ---------------------------------------------------------------- 인덱스 구성
 
-def shift_fits_windows(shift, windows):
-    for w in windows:
-        if w["start_minute"] <= shift["start_minute"] and shift["end_minute"] <= w["end_minute"]:
-            return True
-    return False
+def fits(start, end, windows):
+    return any(w["start_minute"] <= start and end <= w["end_minute"] for w in windows)
+
+
+def shift_fits_windows(shift, windows, next_windows=None):
+    """next_windows: 다음 날 windows. None 이면 다음 날이 기간 밖이라 당일 부분만 본다."""
+    day = 24 * 60
+    if not fits(shift["start_minute"], min(shift["end_minute"], day), windows):
+        return False
+    if shift["end_minute"] <= day or next_windows is None:
+        return True
+    return fits(0, shift["end_minute"] - day, next_windows)
 
 
 def append_to(mapping, key, value):
@@ -143,10 +165,17 @@ def build_index(model, request):
     non_preferred_keys = []
     for (e, d), av in avail_by_emp_day.items():
         preferred = set(av.get("preferred_shift_codes", []))
+        avoided = set(av.get("avoided_shift_codes", []))
+        wants_off = av.get("prefer_off", False)
         for code, shift in shifts.items():
-            if shift_fits_windows(shift, av.get("windows", [])):
+            if d + 1 < len(dates):
+                next_av = avail_by_emp_day.get((e, d + 1))
+                next_windows = next_av.get("windows", []) if next_av else []
+            else:
+                next_windows = None
+            if shift_fits_windows(shift, av.get("windows", []), next_windows):
                 available_keys.add((e, d, code))
-                if preferred and code not in preferred:
+                if (preferred and code not in preferred) or code in avoided or wants_off:
                     non_preferred_keys.append((e, d, code))
     candidate_keys = available_keys | set(fixed_keys)
 
@@ -168,6 +197,7 @@ def build_index(model, request):
 
     rules = dict(DEFAULT_RULES)
     rules.update({k: v for k, v in (request.get("rules") or {}).items() if k in DEFAULT_RULES and v is not None})
+    coverage = coverage_groups(shifts, dates, demand_by_slot, keys_by_slot, rules.get("break_coverage_min"))
 
     return {
         "dates": dates,
@@ -188,7 +218,37 @@ def build_index(model, request):
         "non_preferred_keys": non_preferred_keys,
         "no_demand_keys": no_demand_keys,
         "max_possible_minutes": len(dates) * max(worked.values(), default=0),
+        "coverage": coverage,
     }
+
+
+def working_intervals(shift):
+    """근무 시간 중 휴게를 뺀 구간들."""
+    bs = shift.get("break_start_minute")
+    if bs is None or not shift["break_minutes"]:
+        return [(shift["start_minute"], shift["end_minute"])]
+    return [(shift["start_minute"], bs), (bs + shift["break_minutes"], shift["end_minute"])]
+
+
+def coverage_groups(shifts, dates, demand_by_slot, keys_by_slot, minimum):
+    """휴게 중 근무군 인원 조건. 반환: [{d, family, codes, required, segments: [[(e,d,code) key...] ...]}]
+    수요가 있는 근무군 근무만 세고, 근무군 근무 시간을 출퇴근·휴게 경계로 나눈 구간마다 재실 인원을 센다."""
+    if not minimum:
+        return []
+    groups = []
+    for d in range(len(dates)):
+        by_family = {}
+        for code, shift in shifts.items():
+            if shift.get("family") and (d, code) in demand_by_slot:
+                by_family.setdefault(shift["family"], []).append(code)
+        for family, codes in sorted(by_family.items()):
+            bounds = sorted({p for c in codes for iv in working_intervals(shifts[c]) for p in iv})
+            segments = []
+            for a, b in zip(bounds, bounds[1:]):
+                present = [c for c in codes if any(x <= a and b <= y for x, y in working_intervals(shifts[c]))]
+                segments.append([k for c in present for k in keys_by_slot.get((d, c), [])])
+            groups.append({"d": d, "family": family, "codes": sorted(codes), "required": minimum, "segments": segments})
+    return groups
 
 
 # ---------------------------------------------------------------- 사전식 최적화
@@ -296,7 +356,7 @@ def adjust_shift_breaks(shifts, tiers):
 
 
 def suggest_shift_adjustments(request, tiers, time_limit_seconds):
-    """휴게를 고친 근무 유형으로 다시 계산한 최선 근무표 (부족이 남으면 추가 근무 요청 포함). 해가 없으면 None."""
+    """휴게를 고친 근무 유형으로 다시 계산한 최선 근무표 (부족이 남으면 휴가 조정 요청 포함). 해가 없으면 None."""
     adjusted, changed = adjust_shift_breaks(request["shifts"], tiers)
     adjusted_request = dict(request, shifts=adjusted)
     plan = best_plan(adjusted_request, time_limit_seconds, solve_core(adjusted_request, time_limit_seconds))
@@ -305,41 +365,40 @@ def suggest_shift_adjustments(request, tiers, time_limit_seconds):
     return plan
 
 
-def add_open_availability(request):
-    """근무 가능 제출이 없는 (직원, 날짜)를 '추가 근무 요청 후보'로 하루 전체 가용 처리한 사본과 그 목록."""
+def add_leave_availability(request):
+    """조정 가능한 휴가일(adjustable_leave)을 휴가가 없을 때의 근무 가능 시간으로 되돌린 사본."""
     probe = copy.deepcopy(request)
-    existing = {(a["emp_id"], a["date"]) for a in probe.get("availability", [])}
-    start = date.fromisoformat(request["horizon"]["start_date"])
-    end = date.fromisoformat(request["horizon"]["end_date"])
-    extra_pairs = set()
-    for emp in request["employees"]:
-        for day in date_range(start, end):
-            pair = (emp["emp_id"], day.isoformat())
-            if pair in existing:
-                continue
-            extra_pairs.add(pair)
-            probe.setdefault("availability", []).append({
-                "emp_id": pair[0], "date": pair[1],
-                "windows": [{"start_minute": 0, "end_minute": 24 * 60}], "preferred_shift_codes": [],
-            })
-    return probe, extra_pairs
+    by_pair = {(a["emp_id"], a["date"]): a for a in probe.setdefault("availability", [])}
+    for leave in request.get("adjustable_leave", []):
+        pair = (leave["emp_id"], leave["date"])
+        if pair in by_pair:
+            by_pair[pair]["windows"] = leave["windows"]
+        else:
+            by_pair[pair] = {"emp_id": pair[0], "date": pair[1], "windows": leave["windows"],
+                             "preferred_shift_codes": [], "avoided_shift_codes": [], "prefer_off": False}
+            probe["availability"].append(by_pair[pair])
+    return probe
 
 
 def suggest_extra_staffing(request, time_limit_seconds, base_response):
-    """부족(D>0)을 메우기 위한 최소 추가 근무 요청. 법정·정책 하드 제약은 그대로 유지한다.
-    우선순위: D(부족) -> R(휴무일 추가 근무 요청 수) -> P -> F -> O
-    탐색 축소: 추가 근무 후보는 본 계산에서 부족이 난 (날짜, 근무) 슬롯으로만 두고, 본 계산 해를 시작점(hint)으로 쓴다."""
-    probe, extra_pairs = add_open_availability(request)
+    """부족(D>0)을 메우기 위한 최소 휴가 조정 요청. 법정·정책 하드 제약은 그대로 유지한다.
+    후보는 adjustable_leave 의 휴가일 근무뿐이다 (근무 불가 제출·패턴 밖 시간은 바꾸지 않는다).
+    우선순위: D(부족) -> R(휴가 조정 요청 수) -> P -> F -> O
+    탐색 축소: 후보는 본 계산에서 부족이 난 (날짜, 근무) 슬롯으로만 두고, 본 계산 해를 시작점(hint)으로 쓴다."""
+    if not request.get("adjustable_leave"):
+        return None
+    probe = add_leave_availability(request)
+    normal_keys = set(build_index(cp_model.CpModel(), request)["x"])
     model = cp_model.CpModel()
     idx = build_index(model, probe)
     add_hard_constraints(model, idx)
 
-    short_slots = {(s["date"], s["shift_code"]) for s in base_response["shortages"]}
+    short_slots = {(s["date"], code) for s in base_response["shortages"] for code in s["shift_code"].split("+")}
     base_keys = {(a["emp_id"], a["date"], a["shift_code"]) for a in base_response["assignments"]}
     extra_keys = []
     for k, var in idx["x"].items():
         emp_id, day, code = idx["employees"][k[0]]["emp_id"], idx["dates"][k[1]].isoformat(), k[2]
-        if (emp_id, day) in extra_pairs:
+        if k not in normal_keys:
             if (day, code) in short_slots:
                 extra_keys.append(k)
             else:
@@ -363,7 +422,7 @@ def suggest_extra_staffing(request, time_limit_seconds, base_response):
 
 
 def best_plan(request, time_limit_seconds, base_response):
-    """하드 제약을 지키는 최선 근무표. 부족이 남으면 휴무일 추가 근무 요청을 최소로 더한 안. 해가 없으면 None."""
+    """하드 제약을 지키는 최선 근무표. 부족이 남으면 휴가 조정 요청을 최소로 더한 안. 해가 없으면 None."""
     if base_response["objective"] is None:
         return None
     plan = {
@@ -388,7 +447,10 @@ def demand_conflicts(shortages):
     conflicts = []
     for s in shortages:
         parts = []
-        if s["missing_count"]:
+        if s["missing_count"] and "+" in s["shift_code"]:
+            parts.append(f"휴게 중에도 근무군 {s['required_count']}명 재실이 필요하지만 {s['assigned_count']}명만 가능"
+                         f"({s['missing_count']}명 부족)")
+        elif s["missing_count"]:
             parts.append(f"필요 {s['required_count']}명 중 {s['assigned_count']}명만 배정 가능({s['missing_count']}명 부족)")
         if s["missing_role"]:
             parts.append(f"필수 자격 {s['missing_role']} 보유자 배정 불가")
@@ -451,14 +513,17 @@ def build_response(request, idx, status, solver, elapsed_ms, conflicts=None, sug
         minutes_by_emp[e] = minutes_by_emp.get(e, 0) + idx["worked"][code]
         days_by_emp[e] = days_by_emp.get(e, 0) + 1
 
-    d_value, o_value = 0, 0
+    d_value, t_value, o_value = 0, 0, 0
     for (d, code), demand in sorted(idx["demand_by_slot"].items()):
         assigned = count_by_slot.get((d, code), 0)
         role = demand.get("required_role") or ""
         role_missing = bool(role) and role not in role_by_slot.get((d, code), [])
         missing = max(0, demand["required_count"] - assigned)
+        target = target_of(demand)
         d_value += missing + int(role_missing)
-        o_value += max(0, assigned - demand["required_count"])
+        if target > demand["required_count"]:
+            t_value += max(0, target - assigned)
+        o_value += max(0, assigned - target)
         if missing or role_missing:
             response["shortages"].append({
                 "date": idx["dates"][d].isoformat(),
@@ -472,11 +537,25 @@ def build_response(request, idx, status, solver, elapsed_ms, conflicts=None, sug
         if (d, code) not in idx["demand_by_slot"]:
             o_value += cnt
 
+    chosen_keys = set(chosen)
+    for g in idx["coverage"]:
+        present = min((sum(1 for k in keys if k in chosen_keys) for keys in g["segments"]), default=g["required"])
+        if present < g["required"]:
+            d_value += g["required"] - present
+            response["shortages"].append({
+                "date": idx["dates"][g["d"]].isoformat(),
+                "shift_code": "+".join(g["codes"]),
+                "required_count": g["required"],
+                "assigned_count": present,
+                "missing_count": g["required"] - present,
+                "missing_role": "",
+            })
+
     chosen_set = set(chosen)
     p_value = sum(1 for k in idx["non_preferred_keys"] if k in chosen_set)
     totals = [minutes_by_emp.get(e, 0) for e in range(len(idx["employees"]))]
     f_value = (max(totals) - min(totals)) if totals else 0
-    response["objective"] = {"D": d_value, "P": p_value, "F": f_value, "O": o_value}
+    response["objective"] = {"D": d_value, "T": t_value, "P": p_value, "F": f_value, "O": o_value}
 
     for e, emp in enumerate(idx["employees"]):
         response["employee_summary"].append({
@@ -507,7 +586,7 @@ def solve_generate(request):
     """하드 제약(법령·정책)을 어기지 않고는 근무표를 완성할 수 없으면 INFEASIBLE + 원인(conflicts) + 최선 해결책(suggestion).
     1) 근무 유형이 법정 휴게 기준 위반 -> MIN_BREAK, 해결책: 휴게 보정 근무 유형과 그 근무표
     2) 확정 배정끼리 충돌 -> ONE_SHIFT_PER_DAY 등, 해결책: 최소 해제안
-    3) 수요를 다 채울 수 없음 -> DEMAND_SHORTAGE, 해결책: 최소 추가 근무 요청안"""
+    3) 수요를 다 채울 수 없음 -> DEMAND_SHORTAGE, 해결책: 최소 휴가 조정 요청안"""
     started = time.perf_counter()
     validate_request(request)
     time_limit = request.get("time_limit_seconds") or DEFAULT_TIME_LIMIT_SECONDS

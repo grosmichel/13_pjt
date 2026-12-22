@@ -25,7 +25,7 @@ onMounted(async () => {
 })
 function open(site) {
   s.choose(site)
-  router.push(site.role === 'manager' ? '/dashboard' : '/my-schedule')
+  router.push('/dashboard')
 }
 async function edit({ id, name, industry, headcount, work_system, revision }) {
   form.value = { id, name, industry, headcount, work_system, revision }
