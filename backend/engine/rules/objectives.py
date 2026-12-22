@@ -82,10 +82,22 @@ def build_overstaff_term(model, idx):
     return sum(terms)
 
 
+def build_change_term(idx):
+    """REPAIR·LEAVE_CHECK: baseline(기존 근무표)과 달라지는 배정 수 = 빠진 배정 + 새 배정.
+    근무 불가가 되어 후보에서 빠진 baseline 배정은 반드시 바뀌므로 상수 1건씩 더한다."""
+    baseline = idx["baseline_keys"]
+    removed = sum(1 for k in baseline if k not in idx["x"])
+    removed += sum(1 - idx["x"][k] for k in baseline if k in idx["x"])
+    added = sum(var for k, var in idx["x"].items() if k not in baseline)
+    return removed + added
+
+
 def build_generate_objectives(model, idx):
-    """GENERATE 우선순위: D -> T -> P -> F -> O"""
-    return [
-        ("D", build_shortage_term(model, idx)),
+    """GENERATE 우선순위: D -> T -> P -> F -> O. baseline 이 있으면(REPAIR·LEAVE_CHECK) D 다음에 C(변경 수)."""
+    stages = [("D", build_shortage_term(model, idx))]
+    if idx["baseline_keys"]:
+        stages.append(("C", build_change_term(idx)))
+    return stages + [
         ("T", build_target_term(model, idx)),
         ("P", build_preference_term(idx)),
         ("F", build_fairness_term(model, idx)),

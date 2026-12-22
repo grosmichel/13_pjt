@@ -1,4 +1,4 @@
-"""팀장 FastAPI의 최초 생성 형식과 웹의 실험용 계산 스냅샷을 연결한다."""
+"""팀장 엔진(FastAPI) 요청·응답과 웹의 계산 스냅샷을 연결한다. 생성, 조율 재계산, 확정 재검증 모두 이 경로를 쓴다."""
 
 from datetime import date, datetime, time, timedelta
 from math import ceil, floor
@@ -172,13 +172,16 @@ def leave_days(approved_leave, days):
     return result
 
 
-def adjustable_leave(employees, days, data, spans, normal):
+def adjustable_leave(employees, days, data, spans, normal, protected=frozenset()):
     """휴가 때문에 근무 가능 시간이 줄어든 날. 해결안이 '휴가 조정 요청' 후보로만 쓴다.
-    windows 는 휴가가 없을 때의 근무 가능 시간이다 (종일 불가 제출·패턴 밖 시간은 그대로 둔다)."""
-    touched = leave_days(data["approved_leave"], days)
+    windows 는 휴가가 없을 때의 근무 가능 시간이다 (종일 불가 제출·패턴 밖 시간은 그대로 둔다).
+    protected: 이번 계산이 검토 중인 휴가 ID. 그 휴가 자체를 취소하라는 해결안은 만들지 않는다."""
+    movable = [row for row in data["approved_leave"] if row["id"] not in protected]
+    kept = [row for row in data["approved_leave"] if row["id"] in protected]
+    touched = leave_days(movable, days)
     current = {(item["emp_id"], item["date"]): item["windows"] for item in normal}
     for item in available_windows(
-        employees, days, data["unavailable"], [], spans, data.get("availability_patterns", [])
+        employees, days, data["unavailable"], kept, spans, data.get("availability_patterns", [])
     ):
         key = (item["emp_id"], item["date"])
         if (int(item["emp_id"]), item["date"]) in touched and current.get(key) != item["windows"]:
@@ -195,11 +198,14 @@ def required_role(demand):
 
 
 def to_engine_request(data):
-    if data["mode"] != "GENERATE" or data["operation"] != "generate":
-        raise Conflict("팀장 엔진은 최초 근무표 생성만 지원합니다.")
+    """웹 계산 입력 -> 엔진 요청.
+    GENERATE 는 새 근무표(최초 생성, 최초 실패 조율), REPAIR·LEAVE_CHECK 는 기존 근무표(baseline)를 가능한 한 적게 바꾸는 재계산이다.
+    operation=finalize 는 동의받은 대안 전체(target_assignments)를 잠그고 기준표로도 넣어, 대안에 없는 배정이 더해지지 않게 다시 검증한다.
+    기간 앞의 확정 배정·직접 입력 이력은 기간을 앞으로 넓혀 잠금 배정으로 넣는다 (휴식·연속 근무·주간 한도 연결).
+    기간 뒤의 확정 배정은 넣지 않고 Django 독립 검증이 경계를 확인한다."""
+    if data["mode"] not in ("GENERATE", "REPAIR", "LEAVE_CHECK"):
+        raise Conflict("지원하지 않는 계산 방식입니다.")
     rules, rest_weekdays = engine_rules(data["verified_rules"])
-    if data["historical_assignments"]:
-        raise ValidationError("팀장 엔진은 선택 기간 밖의 확정 배정 및 이전 근무 이력을 아직 계산할 수 없습니다.")
     first, last = data["start_date"], data["end_date"]
     start = date.fromisoformat(first)
     span = (date.fromisoformat(last) - start).days + 1
@@ -238,10 +244,25 @@ def to_engine_request(data):
          "break_start_minute": break_start_minute(s, spans[s["id"]][0])}
         for s in data["shifts"]
     ]
+
+    def ref(row):
+        return {"emp_id": str(row["employee_id"]), "date": row["work_date"], "shift_code": codes[row["shift_id"]]}
+
+    staff_ids = {e["emp_id"] for e in employees}
+    earlier = [
+        h for h in data["historical_assignments"]
+        if h["work_date"] < first and str(h["employee_id"]) in staff_ids
+    ]
+    locked = {}
+    for row in [*earlier, *data["fixed_assignments"], *data.get("target_assignments", [])]:
+        item = dict(ref(row), is_locked=True)
+        locked[(item["date"], item["emp_id"], item["shift_code"])] = item
+    event = data.get("event") or {}
+    protected = {event.get("leave_request_id"), *event.get("parameters", {}).get("pending_ids", [])} - {None}
     availability = list(available_windows(
         employees, days, data["unavailable"], data["approved_leave"], spans, data.get("availability_patterns", [])
     ))
-    leave_options = list(adjustable_leave(employees, days, data, spans, availability))
+    leave_options = list(adjustable_leave(employees, days, data, spans, availability, protected))
     # 날짜별 요청 중 희망(선호·회피·휴무 선호)은 목표 P 로, 불가는 위에서 근무 가능 시간으로 반영했다.
     preferred, avoided, off = {}, {}, set()
     for p in data["preferences"]:
@@ -258,9 +279,9 @@ def to_engine_request(data):
         item["avoided_shift_codes"] = avoided.get(key, [])
         item["prefer_off"] = key in off
     return {
-        "mode": "GENERATE",
+        "mode": data["mode"],
         "law_version": {"id": "web-demo", "confirmed": False},
-        "horizon": {"start_date": first, "end_date": last},
+        "horizon": {"start_date": min([first] + [h["work_date"] for h in earlier]), "end_date": last},
         "rules": rules,
         "employees": employees,
         "shifts": shifts,
@@ -270,28 +291,31 @@ def to_engine_request(data):
             for d in data["demands"]
         ],
         "availability": availability,
-        "fixed_assignments": [
-            {"emp_id": str(a["employee_id"]), "date": a["work_date"], "shift_code": codes[a["shift_id"]], "is_locked": True}
-            for a in data["fixed_assignments"]
-        ],
+        "fixed_assignments": [locked[key] for key in sorted(locked)],
+        "baseline": [ref(row) for row in data.get("target_assignments", data["baseline"])],
         "adjustable_leave": leave_options,
         "time_limit_seconds": data["time_limit_seconds"],
     }
 
 
-def suggestion_rows(raw, staff, shift_ids, leaves=None):
-    """엔진 suggestion(INFEASIBLE 때의 최선 해결안)을 업무 ID로 바꾼다. 근무표 전체는 담지 않고 해결 조치만 남긴다.
-    leaves: {(직원 ID, 날짜): [휴가 ID]} — 휴가 조정 요청에 대상 휴가를 붙인다."""
+def suggestion_rows(raw, staff, shift_ids, leaves=None, window=None):
+    """엔진 suggestion(INFEASIBLE 때의 최선 해결안)을 업무 ID로 바꾼다.
+    leaves: {(직원 ID, 날짜): [휴가 ID]} — 휴가 조정 요청에 대상 휴가를 붙인다.
+    window: (첫날, 마지막 날) — 기간 앞 이력(잠금 배정)은 결과에서 뺀다."""
     if raw is None:
         return None
     if not isinstance(raw, dict):
         raise ValueError("Invalid suggestion")
 
     def refs(rows):
-        return [
-            {"employee_id": staff[r["emp_id"]], "work_date": r["date"], "shift_id": shift_ids[r["shift_code"]]}
-            for r in rows
-        ]
+        return sorted(
+            (
+                {"employee_id": staff[r["emp_id"]], "work_date": r["date"], "shift_id": shift_ids[r["shift_code"]]}
+                for r in rows
+                if window is None or window[0] <= r["date"] <= window[1]
+            ),
+            key=lambda r: (r["employee_id"], r["work_date"]),
+        )
 
     leaves = leaves or {}
     adjustments = [
@@ -317,9 +341,44 @@ def suggestion_rows(raw, staff, shift_ids, leaves=None):
     }
 
 
+SOLVED = ("OPTIMAL", "FEASIBLE")
+
+
+def proposals_from(data, result):
+    """조율 대안 계산(operation=calculate): 재계산 해 또는 휴가 조정 해결안을 대안 하나로 만든다.
+    대안을 만들 수 없으면 이유를 conflicts 에 담아 INFEASIBLE 로 돌려준다."""
+    suggestion = result["suggestion"] or {}
+    unchanged = result["assignments"] == sorted(data["baseline"], key=lambda r: (r["employee_id"], r["work_date"]))
+    leave_rows = [r for r in suggestion.get("leave_adjustments", []) if r["leave_request_ids"]]
+    if result["status"] in SOLVED and data["mode"] != "GENERATE" and not unchanged:
+        option = dict(
+            assignments=result["assignments"], relax_preference_ids=[], leave_request_ids=[],
+            explanation="기존 근무표를 가장 적게 바꾸는 재배정입니다.",
+        )
+        return dict(status=result["status"], proposals=[option], assignments=[], conflicts=[])
+    if leave_rows and len(leave_rows) == len(suggestion["leave_adjustments"]) and not suggestion["remaining_shortages"]:
+        ids = sorted({i for r in leave_rows for i in r["leave_request_ids"]})
+        option = dict(
+            assignments=suggestion["assignments"], relax_preference_ids=[], leave_request_ids=ids,
+            explanation=f"승인된 휴가 {len(ids)}건을 조정하면 최소 인원을 채울 수 있습니다. "
+                        "동의한 직원의 휴가는 취소되고 연차가 복구되며, 해당 날짜에 근무합니다.",
+        )
+        return dict(status=suggestion["status"], proposals=[option], assignments=[], conflicts=[])
+    if result["status"] in SOLVED:
+        reason = ("현재 확정표를 바꿀 필요가 없습니다." if unchanged
+                  else "현재 조건으로는 근무표를 바로 만들 수 있습니다. 근무표 화면에서 새로 생성하세요.")
+    elif suggestion.get("remaining_shortages"):
+        reason = "조정할 수 있는 승인 휴가로도 최소 인원을 채울 수 없습니다. 인원 충원이나 수요 조정이 필요합니다."
+    else:
+        reason = "조정할 수 있는 휴가가 없어 대안을 만들 수 없습니다."
+    return dict(status="INFEASIBLE", proposals=[], assignments=[], conflicts=result["conflicts"] + [reason])
+
+
 def from_engine_response(data, raw, echo):
-    """로컬 엔진에서 받은 배정 행을 업무 ID로 변환한다."""
-    if not isinstance(raw, dict) or raw.get("mode") != "GENERATE" or raw.get("demo_only") is not True:
+    """엔진 응답 -> 웹 계산 결과(업무 ID). 기간 앞 이력(잠금 배정)은 결과에서 뺀다.
+    배정은 (직원, 날짜) 순으로 정렬한다 (저장 후 다시 읽은 배정과 해시를 비교하기 때문).
+    operation=calculate 는 대안 목록(proposals)으로, finalize 는 대안과 같은 선호 완화 목록을 함께 돌려준다."""
+    if not isinstance(raw, dict) or raw.get("mode") != data["mode"] or raw.get("demo_only") is not True:
         raise ValueError("Unexpected engine mode")
     status = raw.get("status")
     assignments = raw["assignments"]
@@ -334,26 +393,35 @@ def from_engine_response(data, raw, echo):
     staff = {str(e["id"]): e["id"] for e in data["employees"]}
     if any(not isinstance(c["message"], str) for c in conflicts):
         raise ValueError("Invalid engine conflicts")
-    return dict(
+    window = (data["start_date"], data["end_date"])
+    extra_dates = {r["date"] for r in (raw.get("suggestion") or {}).get("extra_assignments", [])}
+    result = dict(
         {key: data[key] for key in echo},
-        mock=False,
         solver_run=True,
         solver_contract="engine",
         status=status,
-        assignments=[
-            {"employee_id": staff[a["emp_id"]], "work_date": a["date"], "shift_id": shift_ids[a["shift_code"]]}
-            for a in assignments
-        ],
+        assignments=sorted(
+            (
+                {"employee_id": staff[a["emp_id"]], "work_date": a["date"], "shift_id": shift_ids[a["shift_code"]]}
+                for a in assignments
+                if window[0] <= a["date"] <= window[1]
+            ),
+            key=lambda r: (r["employee_id"], r["work_date"]),
+        ),
         conflicts=[c["message"] for c in conflicts],
-        validation={"pass": status in ("OPTIMAL", "FEASIBLE")},
         suggestion=suggestion_rows(
             raw.get("suggestion"), staff, shift_ids,
-            leave_days(data["approved_leave"], [date.fromisoformat(d) for d in {
-                r["date"] for r in (raw.get("suggestion") or {}).get("extra_assignments", [])
-            }]),
+            leave_days(data["approved_leave"], [date.fromisoformat(d) for d in extra_dates]),
+            window,
         ),
         proposals=[],
     )
+    if data["operation"] == "calculate":
+        result.update(proposals_from(data, result))
+    elif data["operation"] == "finalize":
+        result["relax_preference_ids"] = list(data["relax_preference_ids"])
+    result["validation"] = {"pass": result["status"] in SOLVED}
+    return result
 
 
 def to_review_request(data, rows, failure=None):

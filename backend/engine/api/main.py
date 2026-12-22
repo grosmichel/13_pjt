@@ -11,8 +11,6 @@ app = FastAPI(title="Shift Solver Engine")
 
 @app.post("/internal/v1/solve", response_model=SolveResponse)
 def solve(request: SolveRequest):
-    if request.mode != "GENERATE":
-        raise HTTPException(status_code=501, detail=f"{request.mode} 모드는 아직 구현되지 않았습니다.")
     try:
         return solve_generate(request.model_dump(mode="json"))
     except SolveInputError as exc:

@@ -48,17 +48,17 @@
 | GET | schedule-options/ | 관리자. 배정을 제외한 기준 버전 ID, 상태, 기간과 확정 가능 여부 |
 | GET, POST | schedules/ | 관리자. 시작·종료일과 R로 기간 생성 |
 | GET, DELETE | schedules/{sid}/ | 관리자. DELETE는 R, 버전 없는 draft 한정 |
-| GET | schedules/{sid}/versions/ | 관리자. 최신순 버전, 부모, 배정, 검증 지표, 모의 여부, 확정 가능 여부 |
+| GET | schedules/{sid}/versions/ | 관리자. 최신순 버전, 부모, 배정, 검증 지표, 확정 가능 여부 |
 | POST | schedules/{sid}/generate/ | 관리자 T. 선택 historical_assignments 배열. 성공과 계산 실패 버전 모두 201, 같은 요청 재조회는 200 |
-| POST | schedules/{sid}/versions/{vid}/confirm/ | 관리자 T. 입력과 결과 재검증 후 실험 확정. 모의 응답 금지 |
+| POST | schedules/{sid}/versions/{vid}/confirm/ | 관리자 T. 엔진 계산 결과를 같은 입력으로 다시 만들고 Django 독립 검증을 통과하면 확정 |
 | GET | my-schedule/ | 직원 본인의 확정 배정만 표시. leave_conflict, needs_repair 확인 |
 | GET, POST | adjustments/ | 관리자. R, base_version_id, event_type, event_parameters, user_request, 선택 leave_request_id. GET에 summary=1 사용 시 대안 수와 상태만 요약하고 개인별 변경은 생략 |
 | GET | adjustments/{aid}/ | 관리자. 기준 버전과 대안·동의 상태 |
-| POST | adjustments/{aid}/calculate/ | 관리자 T. 대안별 전체 배정을 검증해 제안 저장 |
+| POST | adjustments/{aid}/calculate/ | 관리자 T. 엔진 재계산(REPAIR·LEAVE_CHECK는 기존표 최소 변경, 최초 실패는 승인 휴가 조정안)을 검증해 제안 저장. 대안이 없으면 409와 이유 |
 | POST | adjustments/{aid}/proposals/{pid}/select/ | 관리자 R. 영향 직원의 대기 동의 생성 |
-| GET | my-consents/ | 본인 변경과 선택 선호, 본인 후보 배정, H |
+| GET | my-consents/ | 본인 변경과 선택 선호, 취소될 본인 휴가(leaves), 본인 후보 배정, H |
 | POST | adjustments/{aid}/proposals/{pid}/consent/ | 본인 H와 decision을 accepted 또는 rejected로 지정 |
-| POST | adjustments/{aid}/proposals/{pid}/finalize/ | 관리자 T와 H. 전원 동의, 재계산, 변경 시 재동의. 모의 결과는 미리보기만 |
+| POST | adjustments/{aid}/proposals/{pid}/finalize/ | 관리자 T와 H. 전원 동의, 재계산, 변경 시 재동의. 대안에 휴가 조정(leave_request_ids)이 있으면 해당 휴가를 취소하고 연차를 복구한 뒤 확정 |
 
 historical_assignments의 각 행은 employee_id, shift_id, work_date다. 기간 직전 7일에 한해 등록 교대에 맞는 이력을 입력한다. 다른 확정표와 직원·날짜가 겹치면 거부한다. 조회한 이력과 입력 이력을 합쳐 버전 스냅샷에 저장한다. 새 최초 계산은 독립 입력이므로 필요한 이력을 다시 제출한다. 기존 버전에서 출발한 조율은 기준 버전의 수동 이력을 계승한다.
 

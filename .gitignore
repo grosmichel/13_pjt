@@ -21,3 +21,4 @@ dist/
 .idea/
 .vscode/
 .DS_Store
+/backend/planner/fixtures/v4_workspace.json

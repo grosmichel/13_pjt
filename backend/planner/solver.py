@@ -47,6 +47,7 @@ from .validators import validate_schedule
 from .services import (
     verify_leave_ledger,
     approve_with_adjustment,
+    cancel_for_adjustment,
     paid_minutes,
     interval_minutes,
 )
@@ -181,10 +182,7 @@ def version_data(v, *, brief=False):
     finalizable = (
         v.status == "draft"
         and v.solver_status in SUCCESS
-        and not settings.AI_MOCK
         and m.get("solver_run") is True
-        and m.get("mock") is False
-        and m.get("solver_contract") != "engine"
         and settings.APP_MODE == "demo"
         and v.input_snapshot.get("revision") == v.schedule.workplace.revision
     )
@@ -208,7 +206,6 @@ def version_data(v, *, brief=False):
         solver_status=v.solver_status,
         version_number=v.version_number,
         finalizable=finalizable,
-        mock=m.get("mock", not m.get("solver_run")),
         demo_only=m.get("demo_only", True),
         metrics={
             k: value for k, value in m.items() if k not in ("receipt", "confirmation")
@@ -302,7 +299,6 @@ def save_version(s, data, response, ticket, parent=None, manual=None):
         ),
         receipt=ticket,
         result_hash=digest(assignments),
-        mock=response["mock"],
         solver_run=response["solver_run"],
         demo_only=data["demo_only"],
         conflicts=response.get("conflicts", []),
@@ -341,14 +337,11 @@ def publish(v, request, wid):
     if (
         v.status != "draft"
         or v.solver_status not in SUCCESS
-        or not v.metrics.get("solver_run")
-        or v.metrics.get("mock") is not False
-        or v.metrics.get("solver_contract") == "engine"
+        or v.metrics.get("solver_run") is not True
         or settings.APP_MODE != "demo"
-        or settings.AI_MOCK
         or not v.metrics.get("demo_only")
     ):
-        raise Conflict("모의·미검증·실패 결과는 확정할 수 없습니다.")
+        raise Conflict("미검증·실패 결과는 확정할 수 없습니다.")
     assignments = assignment_rows(v.shiftassignment_set.all())
     if digest(assignments) != v.metrics.get("result_hash"):
         raise Conflict("배정이 변경되었습니다.")
@@ -451,10 +444,8 @@ class AdjustmentInput(serializers.ModelSerializer):
 
 def verify_analysis_draft(base):
     if (
-        settings.AI_MOCK
-        or base.status != "draft"
+        base.status != "draft"
         or base.solver_status not in SUCCESS
-        or base.metrics.get("mock") is not False
         or base.metrics.get("solver_run") is not True
         or base.schedule.scheduleversion_set.filter(status="confirmed").exists()
         or not base.input_snapshot.get("request_id")
@@ -477,24 +468,15 @@ def verify_base(base, event):
     if event == "initial":
         if (
             base.input_snapshot.get("revision") != base.schedule.workplace.revision
-            or base.metrics.get("mock") is not settings.AI_MOCK
+            or base.metrics.get("solver_run") is not True
         ):
-            raise Conflict("입력 또는 계산 모드가 변경되었습니다. 새로 생성하세요.")
+            raise Conflict("입력이 변경되었거나 실제 계산 결과가 아닙니다. 새로 생성하세요.")
         if (
             base.status != "failed"
             or base.solver_status != "INFEASIBLE"
             or base.schedule.scheduleversion_set.filter(status="confirmed").exists()
         ):
             raise Conflict("최초 조율은 불가능 판정 버전을 선택하세요.")
-    elif (
-        base.status == "draft"
-        and base.solver_status == "NOT_RUN"
-        and base.input_snapshot.get("data_origin") == "synthetic"
-        and settings.AI_MOCK
-        and settings.APP_MODE == "demo"
-        and not base.schedule.scheduleversion_set.filter(status="confirmed").exists()
-    ):
-        return
     elif base.status != "confirmed":
         raise Conflict("현재 확정된 버전이 필요합니다.")
 
@@ -521,7 +503,6 @@ def proposal_data(p):
         changed_assignments=p.changed_assignments,
         additional_minutes=p.additional_minutes,
         proposal_hash=metrics.get("proposal_hash"),
-        mock=metrics.get("mock", True),
         changes=changes_for(p),
         metrics={
             k: v
@@ -571,7 +552,6 @@ def adjustment_data(a, *, brief=False):
                 status=p.status,
                 proposal_hash=p.metrics.get("proposal_hash"),
                 metrics=p.metrics,
-                mock=p.metrics.get("mock", True),
             )
             for p in a.summary_options
         ]
@@ -593,10 +573,7 @@ def adjustment_data(a, *, brief=False):
             if (
                 p["status"] in ("draft", "selected")
                 and p["proposal_hash"]
-                and (
-                    p["metrics"].get("revision") != revision
-                    or p["mock"] is not settings.AI_MOCK
-                )
+                and p["metrics"].get("revision") != revision
             ):
                 p["status"] = state = "invalidated"
     if brief:
@@ -667,8 +644,6 @@ def adjustments(request, wid):
         params = d["event_parameters"]
         pending = d["event_type"] == "leave" and params.get("review_pending") is True
         preview = pending and base.status == "draft"
-        if pending and settings.AI_MOCK:
-            raise Conflict("승인 전 조율에는 실제 계산 서버가 필요합니다.")
         if preview:
             verify_analysis_draft(base)
         else:
@@ -786,13 +761,13 @@ def proposal_digest(metrics, changes):
     return digest(
         [
             [
-                metrics[k]
+                metrics.get(k)
                 for k in (
                     "base_version_id",
                     "input_hash",
                     "assignments",
                     "relax_preference_ids",
-                    "mock",
+                    "leave_request_ids",
                     "affected",
                     "preferences",
                     "revision",
@@ -803,7 +778,7 @@ def proposal_digest(metrics, changes):
     )
 
 
-def add_option(a, data, candidate, ticket, mock, solver_status):
+def add_option(a, data, candidate, ticket, solver_status):
     if not isinstance(candidate, dict):
         raise BadResponse()
     if "validation" in candidate and not valid_check(candidate["validation"]):
@@ -823,14 +798,30 @@ def add_option(a, data, candidate, ticket, mock, solver_status):
     ):
         raise BadResponse("허용된 선택 선호 외에는 완화할 수 없습니다.")
     ids.sort()
+    # 휴가 조정: 이번 조율의 원인인 휴가(검토 중 휴가 포함)는 취소 대상이 아니다.
+    event = data["event"]
+    protected = {event.get("leave_request_id"), *event.get("parameters", {}).get("pending_ids", [])}
+    movable = {l["id"]: l for l in data["approved_leave"] if l["id"] not in protected}
+    leave_ids = candidate.get("leave_request_ids", [])
+    if (
+        not isinstance(leave_ids, list)
+        or any(type(i) is not int or i not in movable for i in leave_ids)
+        or len(leave_ids) != len(set(leave_ids))
+    ):
+        raise BadResponse("조정할 수 없는 휴가가 포함된 대안입니다.")
+    leave_ids.sort()
     effective = dict(
-        data, preferences=[p for p in data["preferences"] if p["id"] not in ids]
+        data,
+        preferences=[p for p in data["preferences"] if p["id"] not in ids],
+        approved_leave=[l for l in data["approved_leave"] if l["id"] not in leave_ids],
     )
     score = checked(effective, assignments)
     changes, extra = diff(data, assignments)
-    affected = {c["employee_id"] for c in changes} | {
-        allowed[i]["employee_id"] for i in ids
-    }
+    affected = (
+        {c["employee_id"] for c in changes}
+        | {allowed[i]["employee_id"] for i in ids}
+        | {movable[i]["employee_id"] for i in leave_ids}
+    )
     if not affected:
         raise BadResponse("근무 또는 선호 변경이 없는 대안입니다.")
     metrics = dict(
@@ -842,7 +833,8 @@ def add_option(a, data, candidate, ticket, mock, solver_status):
         assignments=assignments,
         relax_preference_ids=ids,
         preferences=[allowed[i] for i in ids],
-        mock=mock,
+        leave_request_ids=leave_ids,
+        leaves=[movable[i] for i in leave_ids],
         receipt=ticket,
     )
     metrics["proposal_hash"] = proposal_digest(metrics, changes)
@@ -870,7 +862,6 @@ def intact(a, p, data):
     if (
         metrics.get("input_hash") != data["input_hash"]
         or metrics.get("base_version_id") != a.base_version_id
-        or metrics.get("mock") is not settings.AI_MOCK
         or metrics.get("proposal_hash") != proposal_digest(metrics, changes_for(p))
     ):
         raise Conflict("대안의 입력 또는 결과가 변경되어 다시 계산해야 합니다.")
@@ -928,10 +919,7 @@ def consents(request, wid):
     for c in qs:
         p = c.proposal
         metrics = p.metrics
-        if p.status == "selected" and (
-            metrics.get("revision") != m.workplace.revision
-            or metrics.get("mock") is not settings.AI_MOCK
-        ):
+        if p.status == "selected" and metrics.get("revision") != m.workplace.revision:
             continue
 
         def own(rows):
@@ -944,10 +932,10 @@ def consents(request, wid):
                 request_id=p.request_id,
                 status=c.status,
                 proposal_hash=metrics.get("proposal_hash"),
-                mock=metrics.get("mock", True),
                 changes=own(changes_for(p)),
-                explanation="본인의 배정과 선호 변경을 확인하세요.",
+                explanation="본인의 배정, 선호, 휴가 변경을 확인하세요.",
                 preferences=own(metrics.get("preferences", [])),
+                leaves=own(metrics.get("leaves", [])),
                 assignments=own(metrics.get("assignments", [])),
             )
         )
@@ -1024,16 +1012,15 @@ def selected(a, pid, original, supplied_hash):
 
 def finish(request, wid, a, p, original, data, result, ticket):
     if result["status"] not in SUCCESS:
-        raise Conflict("유효한 대안 계산 결과가 없습니다. " + result["status"])
+        reasons = " ".join(str(c) for c in result.get("conflicts", [])[-3:])
+        raise Conflict(f"유효한 대안 계산 결과가 없습니다. {reasons}".strip())
     if p is None:
         options = result.get("proposals")
         if not isinstance(options, list) or not 1 <= len(options) <= 2:
             raise BadResponse()
         fingerprints = set()
         for candidate in options:
-            option = add_option(
-                a, data, candidate, ticket, result["mock"], result["status"]
-            )
+            option = add_option(a, data, candidate, ticket, result["status"])
             if option.metrics["proposal_hash"] in fingerprints:
                 raise BadResponse("중복된 대안입니다.")
             fingerprints.add(option.metrics["proposal_hash"])
@@ -1053,24 +1040,17 @@ def finish(request, wid, a, p, original, data, result, ticket):
             a.adjustmentproposal_set.filter(status__in=["draft", "selected"]).update(
                 status="invalidated"
             )
-            add_option(a, original, result, ticket, result["mock"], result["status"])
+            # 결과가 동의한 대안과 다르면 같은 휴가 조정으로 새 대안을 만들어 다시 동의받는다.
+            leave_ids = p.metrics.get("leave_request_ids", [])
+            add_option(a, original, dict(result, leave_request_ids=list(leave_ids)), ticket, result["status"])
             a.status = "proposed"
-        elif result["mock"]:
-            checked(data, candidate)
-            p.metrics.update(preview_verified=True, confirmation=ticket)
-            p.save(update_fields=["metrics"])
-            return Response(
-                dict(
-                    adjustment_data(a),
-                    mock=True,
-                    finalizable=False,
-                    message="모의 재계산 검증 완료 · 확정 불가",
-                )
-            )
         else:
             if a.event_type == "leave" and a.event_parameters.get("review_pending"):
                 # 전체 배정·선호가 동의와 일치한 경우에만 장부와 버전을 함께 확정한다.
                 approve_with_adjustment(a, request.user, data["revision"], ticket)
+            if p.metrics.get("leave_request_ids"):
+                # 동의한 직원의 승인 휴가를 취소하고 연차를 복구한다. 버전 확정과 같은 트랜잭션이다.
+                cancel_for_adjustment(a, p, request.user, data["revision"], ticket)
             v = save_version(
                 a.base_version.schedule, data, result, ticket, a.base_version
             )
@@ -1100,9 +1080,7 @@ def calculate(request, wid, aid, pid=None):
                 a.event_type == "leave"
                 and a.event_parameters.get("review_pending") is True
             )
-            if pending and (
-                settings.AI_MOCK or a.event_parameters.get("revision") != w.revision
-            ):
+            if pending and a.event_parameters.get("revision") != w.revision:
                 raise Conflict("변경된 조건으로 승인 전 조율을 다시 요청하세요.")
             if pending and a.event_parameters.get("analysis_only"):
                 if pid is not None:
@@ -1153,7 +1131,7 @@ def planning_history(request, wid, sid):
         "start_date": start,
         "end_date": end,
         "assignments": list(rows),
-        "manual_supported": settings.AI_MOCK or settings.AI_CONTRACT != "engine",
+        "manual_supported": True,
     })
 
 
