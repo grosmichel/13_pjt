@@ -92,3 +92,47 @@ def test_confirmed_history_is_visible_to_the_workplace_manager():
     assert response.data["assignments"] == [
         {"employee_id": rows[0]["employee_id"], "work_date": day}
     ]
+
+
+def test_engine_diagnostics_are_bound_to_demand_and_are_read_only(settings, monkeypatch):
+    settings.AI_MOCK = False
+    settings.AI_CONTRACT = "engine"
+    settings.AI_SERVER_URL = "http://127.0.0.1:8001"
+    workplace, owner, schedule, _, rows, _ = sample_office()
+    m.WorkPreference.objects.all().delete()
+    m.StaffingDemand.objects.update(target_staff=1)
+    for kind, parameters in (("MIN_REST", {"minutes": 660}), ("MAX_CONSECUTIVE_DAYS", {"days": 6})):
+        m.ConstraintRule.objects.create(
+            workplace=workplace, rule_type=kind, parameters=parameters,
+            priority="hard", relaxable=False, status="demo_only",
+        )
+    shortage = {
+        "date": rows[0]["work_date"], "shift_code": "D",
+        "required_count": 1, "assigned_count": 0, "missing_count": 1, "missing_role": "",
+    }
+    answer = {
+        "mode": "GENERATE", "demo_only": True, "status": "INFEASIBLE",
+        "assignments": [], "shortages": [shortage],
+        "suggestion": {"status": "FEASIBLE", "extra_assignments": [{"emp_id": "1"}]},
+    }
+    monkeypatch.setattr("requests.Session.post", Mock(return_value=Mock(
+        status_code=200, json=lambda: answer,
+    )))
+    client = APIClient()
+    client.force_authenticate(owner)
+    url = f"/api/v1/workplaces/{workplace.pk}/schedules/{schedule.pk}/generate/"
+    response = client.post(url, {"expected_revision": 0, "request_id": "diagnostics"}, format="json")
+    assert response.status_code == 201, response.data
+    assert response.data["status"] == "failed" and not response.data["finalizable"]
+    assert response.data["metrics"]["engine_diagnostics"] == {
+        "shortages": [{
+            "work_date": shortage["date"], "shift_id": rows[0]["shift_id"],
+            "required": 1, "assigned": 0, "missing": 1,
+        }],
+        "suggestion_counts": {"released_assignments": 0, "extra_assignments": 1, "shift_adjustments": 0},
+    }
+    shortage["missing_count"] = 2
+    malformed = client.post(url, {"expected_revision": 0, "request_id": "bad-diagnostics"}, format="json")
+    assert malformed.status_code == 502
+    assert m.ScheduleVersion.objects.count() == 1
+    assert not m.ShiftAssignment.objects.exists() and not m.AdjustmentProposal.objects.exists()

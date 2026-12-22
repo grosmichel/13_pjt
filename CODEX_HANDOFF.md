@@ -1,5 +1,13 @@
 # Codex 인수인계
 
+팀장 최신 ZIP을 기존 웹과 대조했다. 엔진은 같은 구현을 단일 경로에서 사용하고, Django 어댑터에 네이티브 부족 진단과 검토 제안 건수를 연결했다. 마이그레이션 추가는 없다. [통합 기록](docs/TeamIntegration.md)
+
+역할별 메뉴와 직원 기본 진입을 정리하고 내 근무표에 사업장 공지와 소통을 연결했다. `planner.0002_workplace_community`는 기존 게시글에 nullable 사업장 외래키와 게시글 유형을 추가한다. 기존 공개 게시글과 댓글은 원래 경로를 유지한다. 겹치는 과거 확정표는 날짜별 우선 버전을 먼저 결정하며, 선택된 버전이 휴무면 이전 배정을 되살리지 않는다. [화면과 이관 기록](docs/RoleUI.md)
+
+2026-12-22 웹 변경은 개인 월간 달력, 관리자 배정·부족 인원과 필터, 안전한 개별 버전 폐기다. 폐기 이력은 기존 DB에 남고 원본 ERD의 스키마 변경은 없다. 다음 실제 연동 작업은 법제처·GMS 인증 환경 확인과 팀 엔진의 REPAIR·LEAVE_CHECK 계약 검증이다. 배포 도메인이 결정되면 HTTPS·MySQL·SMTP와 실제 기기에서 확인한다. [최종 검증](docs/Verification.md) · [배포 준비](docs/Deployment.md)
+
+법령 수집은 Django 직접 호출로 전환했다. `lawreview` 앱의 두 기록 테이블에 동기화 이력과 LLM 제안·승인을 저장한다. 기존 26개 업무 테이블은 그대로다. [실행 안내](README.md#계산-서버-실행)와 [변수 계약](contracts/LAW_RULES.md)을 참고한다.
+
 복원본의 최신 Windows 결과는 [전체 재검사](docs/Verification.md#windows-복원본-전체-재검사)와 [독립 FastAPI 실측](contracts/README.md#복원본-fastapi-실측)에 있다. 아래는 복원 전 웹 검수의 인수인계 기록이다.
 
 **2026-12-21 검수** · [평가 10항목](EVALUATION.md) · [시연 순서와 화면](docs/Demo.md) · [팀장 검증 요청](docs/AI_EVIDENCE.md) · [재검사](docs/Verification.md)

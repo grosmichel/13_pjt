@@ -62,6 +62,8 @@ if not PRODUCTION and env("DJANGO_DEV_ORIGIN"):
     CSRF_TRUSTED_ORIGINS.append(env("DJANGO_DEV_ORIGIN"))
 SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = PRODUCTION
 SECURE_SSL_REDIRECT = PRODUCTION
+if PRODUCTION and env("DJANGO_TRUST_HTTPS_PROXY") == "1":
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SECURE_HSTS_SECONDS = int(env("DJANGO_HSTS_SECONDS", "3600")) if PRODUCTION else 0
 SESSION_COOKIE_HTTPONLY = True
 PUBLIC_APP_URL = env("PUBLIC_APP_URL", "http://127.0.0.1:5173" if not PRODUCTION else "").rstrip("/")
@@ -77,6 +79,13 @@ AI_SERVER_URL = env("AI_SERVER_URL", "http://127.0.0.1:8001").rstrip("/")
 AI_INTERNAL_TOKEN = env("AI_INTERNAL_TOKEN", "")
 AI_MOCK = not PRODUCTION and env("AI_MOCK", "1") == "1"
 AI_CONTRACT = env("AI_CONTRACT", "draft")
+LAW_API_OC = env("LAW_API_OC", "")
+GMS_API_KEY = env("GMS_API_KEY", "")
+GMS_BASE_URL = env("GMS_BASE_URL", "")
+LAW_LLM_MODEL = env("LAW_LLM_MODEL", "")
+LAW_SYNC_INTERVAL_HOURS = int(env("LAW_SYNC_INTERVAL_HOURS", "24"))
+if LAW_SYNC_INTERVAL_HOURS < 1:
+    raise ImproperlyConfigured("LAW_SYNC_INTERVAL_HOURS")
 if AI_CONTRACT not in ("draft", "engine"):
     raise ImproperlyConfigured("AI_CONTRACT")
 INSTALLED_APPS = [
@@ -85,6 +94,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "rest_framework",
     "planner",
+    "lawreview",
 ]
 AUTH_USER_MODEL = "planner.User"
 MIDDLEWARE = [

@@ -85,18 +85,18 @@ for user in [owner,*staff]:
         def button(name):
             page.get_by_role("button", name=name, exact=True).click()
 
-        def login(name):
-            if not page.url.endswith("/login") and page.url.startswith(url):
-                button("로그아웃")
-                page.wait_for_url("**/login")
+        def login(name, target=page):
+            if not target.url.endswith("/login") and target.url.startswith(url):
+                target.get_by_role("button", name="로그아웃", exact=True).click()
+                target.wait_for_url("**/login")
             staff = name != "owner"
-            page.set_viewport_size(dict(width=360 if staff else 1366, height=850))
-            page.goto(url + "/login")
-            page.locator("input").first.fill(name)
-            page.locator("input").last.fill(password)
-            button("로그인")
-            button("직원으로 입장" if staff else "관리자로 입장")
-            page.wait_for_url("**/dashboard", wait_until="networkidle")
+            target.set_viewport_size(dict(width=360 if staff else 1366, height=850))
+            target.goto(url + "/login")
+            target.locator("input").first.fill(name)
+            target.locator("input").last.fill(password)
+            target.get_by_role("button", name="로그인", exact=True).click()
+            target.get_by_role("button", name="직원으로 입장" if staff else "관리자로 입장", exact=True).click()
+            target.wait_for_url("**/my-schedule" if staff else "**/dashboard", wait_until="networkidle")
 
         def go(path):
             page.goto(url + path, wait_until="networkidle")
@@ -156,6 +156,21 @@ for user in [owner,*staff]:
                 button("동의")
                 page.get_by_text("응답을 기록했습니다.").wait_for()
                 assert not query("select * from leave_transaction")
+            employee_page = browser.new_page(locale="ko-KR", timezone_id="Asia/Seoul")
+            employee_page.set_default_timeout(6500)
+            employee_page.clock.install(time="2027-01-04T02:00:00Z")
+            login("staff1", employee_page)
+            employee_page.goto(url + "/my-schedule", wait_until="networkidle")
+            employee_page.get_by_role("button", name="2027-01-04 휴무", exact=True).wait_for()
+            def calendar_reply(response):
+                return "/my-calendar/" in response.url and response.status == 200
+
+            with employee_page.expect_response(calendar_reply):
+                employee_page.clock.fast_forward(31000)
+            assert employee_page.get_by_role("button", name="2027-01-04 휴무", exact=True).get_attribute("aria-pressed") == "true"
+            for width in (320, 360, 390, 430, 768, 1024, 1280, 1366, 1440, 1920):
+                employee_page.set_viewport_size({"width": width, "height": 850})
+                assert employee_page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
             login("owner")
             go(detail)
             button("재계산 후 휴가 승인·차감 및 확정")
@@ -168,6 +183,18 @@ for user in [owner,*staff]:
             assert query(
                 "select a.employee_id from shift_assignment a join schedule_version v on a.version_id=v.id where v.status='confirmed'"
             ) == [(2,)]
+            employee_page.bring_to_front()
+            employee_page.evaluate("window.dispatchEvent(new Event('focus'))")
+            employee_page.get_by_role("button", name="2027-01-04 D", exact=True).click()
+            employee_page.get_by_text("D · 06:00 ~ 14:00", exact=True).wait_for()
+            employee_page.context.set_offline(True)
+            employee_page.clock.fast_forward(31000)
+            employee_page.get_by_text("최신 배정을 불러오지 못해 이전 조회 결과를 표시합니다.", exact=False).wait_for()
+            assert employee_page.get_by_text("D · 06:00 ~ 14:00", exact=True).is_visible()
+            with employee_page.expect_response(calendar_reply):
+                employee_page.context.set_offline(False)
+            assert employee_page.get_by_role("button", name="2027-01-04 D", exact=True).get_attribute("aria-pressed") == "true"
+            employee_page.close()
             assert self.history == ["generate"] * 3 + ["calculate"] * 2 + [
                 "finalize"
             ], self.history
@@ -204,6 +231,9 @@ class GenerateBridge(LeaveBridge):
         page.goto(url + "/schedules/create")
         page.get_by_label("시작일").fill("2027-01-04")
         page.get_by_label("종료일").fill("2027-01-04")
+        page.get_by_text("직원별 가능 시간", exact=True).click()
+        page.get_by_role("combobox", name="직원 선택", exact=True).select_option(index=1)
+        page.get_by_text("D 06:00 ~ 14:00", exact=True).wait_for()
         page.get_by_role("button", name="근무표 생성", exact=True).click()
         page.wait_for_url("**/schedules/*?version=*")
         page.get_by_text("실험 결과", exact=True).wait_for()
@@ -212,7 +242,15 @@ class GenerateBridge(LeaveBridge):
         with closing(sqlite3.connect(db)) as conn:
             assert conn.execute("select status from schedule_version").fetchall() == [("draft",)]
             assert conn.execute("select count(*) from shift_assignment").fetchone() == (1,)
-        print("PASS create schedule -> one generate request -> displayed draft grid (HTTP double)")
+        page.on("dialog", lambda dialog: dialog.accept())
+        page.get_by_role("button", name="버전 폐기", exact=True).click()
+        page.get_by_text("선택한 버전을 폐기했습니다.", exact=True).wait_for()
+        assert "?version=" not in page.url
+        assert not page.get_by_role("combobox", name="근무표 버전", exact=True).count()
+        with closing(sqlite3.connect(db)) as conn:
+            assert conn.execute("select status from schedule_version").fetchall() == [("discarded",)]
+            assert conn.execute("select count(*) from shift_assignment").fetchone() == (1,)
+        print("PASS create schedule -> one generate request -> draft grid -> selected version discarded, data preserved (HTTP double)")
 
 
 if __name__ == "__main__":

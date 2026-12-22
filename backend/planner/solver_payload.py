@@ -10,7 +10,7 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.utils import timezone
 from rest_framework.exceptions import APIException, ValidationError
 
-from .common import Conflict, leave_date_window
+from .common import Conflict, leave_date_window, version_for_work_date
 from .engine_adapter import from_engine_response, loopback_engine, to_engine_request
 from .models import (
     AssignmentChange,
@@ -158,9 +158,11 @@ def merge_history(automatic, manual, start, staff, shifts, contracts):
 
 
 def confirmed_assignments(schedule, first_day, last_day):
+    confirmed = ScheduleVersion.objects.filter(
+        schedule__workplace_id=schedule.workplace_id, status="confirmed",
+    )
     return ShiftAssignment.objects.filter(
-        version__schedule__workplace_id=schedule.workplace_id,
-        version__status="confirmed",
+        version_id=version_for_work_date(confirmed),
         work_date__range=(first_day, last_day),
     ).exclude(version__schedule=schedule)
 
@@ -232,9 +234,21 @@ def payload(schedule, revision, key, adj=None, proposal=None, manual=None):
     )
     policies = CompanyPolicy.objects.filter(workplace_id=w, effective_date__lte=end)
     law_ids = [r["law_version_id"] for r in rules if r["law_version_id"]]
+    if law_ids:
+        from lawreview.services import verify_workplace_rule
+
+        for rule in rules:
+            if rule["law_version_id"]:
+                verify_workplace_rule(rule["rule_type"], rule["parameters"], rule["law_version_id"], start, end)
     laws = LawVersion.objects.filter(pk__in=law_ids)
     if laws.filter(effective_date__gt=start).exists():
         raise Conflict("시행일이 기간 시작보다 늦은 법령은 구간별 검토가 필요합니다.")
+    for article in laws:
+        if LawVersion.objects.filter(
+            external_law_id=article.external_law_id, article_number=article.article_number,
+            effective_date__gt=article.effective_date, effective_date__lte=end,
+        ).exists():
+            raise Conflict("근무 기간의 법령 개정으로 기존 제약 규칙을 다시 검토해야 합니다.")
     if (
         not shifts
         or not demands

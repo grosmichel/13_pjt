@@ -619,6 +619,13 @@ class Post(models.Model):
 
     id = models.BigAutoField(primary_key=True)
     author = models.ForeignKey("User", on_delete=models.PROTECT, db_column="author_id")
+    workplace = models.ForeignKey(
+        "Workplace", on_delete=models.PROTECT, null=True, blank=True, db_column="workplace_id"
+    )
+    category = models.CharField(
+        max_length=12, choices=[("discussion", "소통"), ("notice", "공지")],
+        default="discussion",
+    )
     title = models.CharField(max_length=150)
     content = models.TextField()
     created_at = models.DateTimeField(default=timezone.now)

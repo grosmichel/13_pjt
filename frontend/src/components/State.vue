@@ -26,20 +26,20 @@ const labels = {
 .confirmed,
 .finalized,
 .accepted {
-  background: #dcf7ec;
-  color: #067656;
+  background: var(--green-soft);
+  color: var(--green-ink);
 }
 .rejected,
 .failed,
 .needs_repair,
 .invalidated {
-  background: #fee6de;
-  color: #b53f19;
+  background: var(--red-soft);
+  color: var(--red-ink);
 }
 .pending,
 .demo_only,
 .draft {
-  background: #fff0d2;
-  color: #925509;
+  background: var(--amber-soft);
+  color: var(--amber-ink);
 }
 </style>

@@ -66,7 +66,7 @@ def inspect_ui(browser, password, mailbox):
         page.locator("input").last.fill(password)
         button("로그인")
         button("직원으로 입장" if role == "직원" else "관리자로 입장")
-        page.wait_for_url("**/dashboard", wait_until="networkidle")
+        page.wait_for_url("**/my-schedule" if role == "직원" else "**/dashboard", wait_until="networkidle")
 
     try:
         login("demo_a_manager", "관리자")
@@ -102,6 +102,9 @@ def inspect_ui(browser, password, mailbox):
             "/datasets",
         ]:
             go(path)
+            if path == "/policies":
+                page.get_by_text("공식 원문 갱신은 법령 검토 담당자에게 요청하세요.", exact=False).wait_for()
+                assert not page.get_by_role("button", name="공식 원문 갱신").count()
         button("가까운 사례 5건 추천")
         page.get_by_text("추천 이유", exact=True).wait_for()
         assert page.locator("tbody tr").count() == 5
@@ -141,11 +144,26 @@ def inspect_ui(browser, password, mailbox):
         page.get_by_text("댓글 수정", exact=True).wait_for(state="hidden")
         button("글 삭제")
         page.wait_for_url("**/community")
+        go("/workplace-board/create")
+        page.get_by_label("게시글 유형").select_option("notice")
+        page.get_by_label("제목").fill("1월 근무표 확인 안내")
+        page.get_by_label("내용").fill("내 근무표에서 확정된 교대와 시간을 확인하세요.")
+        button("게시글 저장")
+        page.wait_for_url(re.compile(re.escape(url) + r"/workplace-board/\d+$"))
         go("/schedules/1")
         page.locator("table").first.wait_for()
         button("월간")
         assert page.locator("thead th").count() == 33
         assert page.get_by_role("button", name="월간").get_attribute("aria-pressed") == "true"
+        page.set_viewport_size(dict(width=390, height=844))
+        page.wait_for_function("""() => {
+            const region = document.querySelector('.schedule-grid .scroll')
+            const first = region.querySelector('thead th').getBoundingClientRect()
+            const date = region.querySelector('[data-day="2027-01-04"]').getBoundingClientRect()
+            return date.left >= first.right - 1 && date.right <= region.getBoundingClientRect().right
+        }""")
+        capture("10-month-mobile")
+        page.set_viewport_size(dict(width=1366, height=900))
         button("주간")
         assert page.locator("thead th").count() == 9
         focus = page.get_by_label("기준일")
@@ -180,13 +198,15 @@ def inspect_ui(browser, password, mailbox):
         page.wait_for_url("**/login")
         page.set_viewport_size(dict(width=390, height=844))
         login("demo_a_d1", "직원")
-        page.locator(".tiles").wait_for()
-        page.get_by_text("근무 통계", exact=True).click()
-        page.get_by_text("집계할 근무 배정이 없습니다.").wait_for()
+        page.get_by_role("heading", name="오늘의 근무", exact=True).wait_for()
+        page.get_by_text("1월 근무표 확인 안내", exact=True).wait_for()
         assert not page.locator("canvas").count()
+        assert not page.locator("#navigation a[href='/schedules']").count()
+        page.goto(url + "/schedules/1")
+        page.wait_for_url("**/my-schedule", wait_until="networkidle")
         capture("08-staff")
         button("메뉴")
-        page.get_by_role("navigation").get_by_role("link", name="내 휴가").click()
+        page.get_by_role("navigation", name="주 메뉴").get_by_role("link", name="휴가 신청 및 내역").click()
         page.wait_for_url("**/my-leaves")
         go("/datasets")
         assert not page.get_by_text("목표·메모 수정").count()
@@ -329,7 +349,7 @@ def inspect_ui(browser, password, mailbox):
         page.goto(link, wait_until="networkidle")
         page.get_by_label("초대 코드").wait_for()
         button("초대 수락")
-        page.wait_for_url("**/dashboard")
+        page.wait_for_url("**/my-schedule")
         page.get_by_role("heading", name="오늘의 근무").wait_for()
         print("PASS manager/staff signup, new workplace, empty dashboard and emailed invitation (file backend)")
         assert not errors, errors
@@ -347,6 +367,11 @@ def run(tmp, bridge=None):
         DB_ENGINE="sqlite",
         APP_MODE="demo",
         AI_MOCK="1",
+        AI_CONTRACT="draft",
+        LAW_API_OC="",
+        GMS_API_KEY="",
+        GMS_BASE_URL="",
+        LAW_LLM_MODEL="",
         WORKSPACE_DIR=str(Path(tmp) / "copies"),
         DJANGO_SECRET_KEY=secrets.token_urlsafe(55),
         DJANGO_DEV_URL=backend_url,
