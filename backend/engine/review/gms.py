@@ -78,7 +78,6 @@ def ask_gms(facts, timeout=90):
                 "model": model,
                 "instructions": INSTRUCTIONS,
                 "input": json.dumps(facts, ensure_ascii=False),
-                "temperature": 0.2,
                 "text": {"format": {"type": "json_schema", "name": "schedule_review", "schema": SCHEMA, "strict": True}},
             },
             timeout=timeout,

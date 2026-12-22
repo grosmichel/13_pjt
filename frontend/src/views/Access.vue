@@ -78,7 +78,7 @@ async function submit() {
 </template>
 <style scoped>
 .access {
-  background: radial-gradient(ellipse at 25% 75%, #174e93, #0b203a 70%);
+  background: var(--access-bg);
   min-height: 100vh;
   display: grid;
   align-content: center;
@@ -101,6 +101,7 @@ h1 {
 }
 form {
   padding: 32px;
+  box-shadow: 0 18px 55px #0a16232b;
 }
 form h2 {
   font-size: 24px;

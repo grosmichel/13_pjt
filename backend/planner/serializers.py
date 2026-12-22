@@ -247,7 +247,7 @@ class DemandSerializer(ScopedSerializer):
         shift_id = self.current(data, "shift_id")
         self.check_shift(shift_id)
         if self.current(data, "minimum_staff") > self.current(data, "target_staff"):
-            raise ValidationError("권장 인원은 최소 인원 이상이어야 합니다.")
+            raise ValidationError("목표 인원은 최소 인원 이상이어야 합니다.")
         if any(
             not k.strip() or k != k.strip()
             for k in self.current(data, "skill_requirements")
@@ -264,6 +264,56 @@ class DemandSerializer(ScopedSerializer):
         ):
             raise ValidationError("해당 날짜의 교대 수요가 이미 존재합니다.")
         return data
+
+
+class AvailabilitySerializer(ScopedSerializer):
+    employee_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1, required=False)
+    weekday = serializers.IntegerField(min_value=0, max_value=6)
+    effective_to = serializers.DateField(allow_null=True, required=False)
+
+    class Meta:
+        model = m.AvailabilityPattern
+        fields = ("id", "employee_id", "weekday", "start_time", "end_time", "effective_from", "effective_to")
+
+    def validate(self, data):
+        membership = self.context["member"]
+        if membership.role != "manager" and "employee_id" in data:
+            raise PermissionDenied("직원은 본인의 근무 가능 시간만 변경할 수 있습니다.")
+        employees = m.Employee.objects.filter(workplace=self.workplace, is_active=True)
+        employee_id = self.current(data, "employee_id")
+        if employee_id is None:
+            employee_id = get_object_or_404(employees, membership=membership).pk
+        else:
+            get_object_or_404(employees, pk=employee_id)
+        if self.instance and employee_id != self.instance.employee_id:
+            raise ValidationError("등록된 직원은 변경할 수 없습니다.")
+        data["employee_id"] = employee_id
+        start, end = self.current(data, "start_time"), self.current(data, "end_time")
+        if any(value.second or value.microsecond for value in (start, end)):
+            raise ValidationError("시각은 분 단위로 입력하세요.")
+        effective_from = self.current(data, "effective_from")
+        effective_to = self.current(data, "effective_to")
+        if effective_to and effective_to < effective_from:
+            raise ValidationError("종료일은 시작일보다 빠를 수 없습니다.")
+        patterns = m.AvailabilityPattern.objects.filter(
+            employee_id=employee_id,
+            weekday=self.current(data, "weekday"),
+            effective_from__lte=effective_to or date.max,
+        ).filter(Q(effective_to__isnull=True) | Q(effective_to__gte=effective_from))
+        if self.instance:
+            patterns = patterns.exclude(pk=self.instance.pk)
+        start_minute, end_minute = self.pattern_span(start, end)
+        for pattern in patterns:
+            other_start, other_end = self.pattern_span(pattern.start_time, pattern.end_time)
+            if start_minute < other_end and other_start < end_minute:
+                raise ValidationError("같은 요일과 적용 기간에 겹치는 가능 시간이 있습니다.")
+        return data
+
+    @staticmethod
+    def pattern_span(start, end):
+        first = start.hour * 60 + start.minute
+        last = end.hour * 60 + end.minute
+        return first, last if last > first else last + 1440
 
 
 class PreferenceSerializer(ScopedSerializer):
@@ -325,65 +375,17 @@ class PreferenceSerializer(ScopedSerializer):
         return data
 
 
-def own_employee(serializer, data):
-    """관리자는 사업장 직원을 지정하고, 직원은 본인 것만 작성한다 (날짜별 요청과 같은 규칙)."""
-    member = serializer.context["member"]
-    if member.role != "manager" and "employee_id" in data:
-        raise PermissionDenied("직원은 본인 것만 작성합니다. 직원 번호를 생략하세요.")
-    if serializer.instance and serializer.current(data, "employee_id") != serializer.instance.employee_id:
-        raise ValidationError("직원을 변경할 수 없습니다.")
-    employee_id = serializer.current(data, "employee_id")
-    employees = m.Employee.objects.filter(workplace=serializer.workplace, is_active=True)
-    if employee_id is None:
-        data["employee_id"] = get_object_or_404(employees, membership=member).pk
-    else:
-        get_object_or_404(employees, pk=employee_id)
-    return data["employee_id"]
-
-
-def pattern_span(start, end):
-    """(시작 분, 종료 분). 종료가 시작 이하이면 다음 날로 넘어간다."""
-    a = start.hour * 60 + start.minute
-    b = end.hour * 60 + end.minute
-    return a, b + 1440 if b <= a else b
-
-
-class AvailabilitySerializer(ScopedSerializer):
-    employee_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1, required=False)
-    weekday = serializers.IntegerField(min_value=0, max_value=6)
-    effective_to = serializers.DateField(allow_null=True, required=False)
-
-    class Meta:
-        model = m.AvailabilityPattern
-        fields = ("id", "employee_id", "weekday", "start_time", "end_time", "effective_from", "effective_to")
-
-    def validate(self, data):
-        employee_id = own_employee(self, data)
-        start, end = self.current(data, "start_time"), self.current(data, "end_time")
-        if start.second or end.second or start.microsecond or end.microsecond:
-            raise ValidationError("시각은 분 단위로 입력하세요.")
-        first, last = self.current(data, "effective_from"), self.current(data, "effective_to")
-        if last and last < first:
-            raise ValidationError("적용 종료일은 시작일 이후여야 합니다.")
-        a, b = pattern_span(start, end)
-        same = m.AvailabilityPattern.objects.filter(
-            employee_id=employee_id, weekday=self.current(data, "weekday")
-        ).exclude(pk=getattr(self.instance, "pk", None))
-        for other in same:
-            if (other.effective_to or date.max) < first or (last or date.max) < other.effective_from:
-                continue
-            x, y = pattern_span(other.start_time, other.end_time)
-            if a < y and x < b:
-                raise ValidationError("같은 요일·기간에 겹치는 근무 가능 시간이 있습니다.")
-        return data
-
-
 class PolicySerializer(ScopedSerializer):
     class Meta:
         model = m.CompanyPolicy
-        fields = ("id", "title", "version", "content", "effective_date")
-        read_only_fields = ("version",)
+        fields = ("id", "title", "version", "content", "effective_date", "end_date")
+        read_only_fields = ("version", "end_date")
         validators = []
+
+    def validate(self, data):
+        if self.instance and self.current(data, "title") != self.instance.title:
+            raise ValidationError("버전의 제목은 유지됩니다. 제목을 바꾸려면 새 규정을 등록하세요.")
+        return data
 
 
 class RuleSerializer(ScopedSerializer):
@@ -412,25 +414,28 @@ class RuleSerializer(ScopedSerializer):
         read_only_fields = ("status", "approved_by_id")
 
     def validate(self, data):
-        if data.get("company_policy_id"):
+        policy_id = self.current(data, "company_policy_id")
+        law_id = self.current(data, "law_version_id")
+        if policy_id:
             get_object_or_404(
-                m.CompanyPolicy, pk=data["company_policy_id"], workplace=self.workplace
+                m.CompanyPolicy, pk=policy_id, workplace=self.workplace
             )
-        if data.get("law_version_id"):
-            get_object_or_404(m.LawVersion, pk=data["law_version_id"])
-        kind = data["rule_type"].upper()
+        if law_id:
+            get_object_or_404(m.LawVersion, pk=law_id)
+        kind = self.current(data, "rule_type").upper()
+        priority = self.current(data, "priority")
         data["rule_type"] = kind
-        if data["priority"] == "hard" and kind not in HARD_RULE_FIELDS:
+        if priority == "hard" and kind not in HARD_RULE_FIELDS:
             raise ValidationError("독립 검증기에서 지원하지 않는 필수 규칙입니다.")
-        if data["priority"] == "hard" and data["relaxable"]:
+        if priority == "hard" and self.current(data, "relaxable"):
             raise ValidationError("필수 규칙은 완화할 수 없습니다.")
-        if data["priority"] == "soft" and (
-            data.get("law_version_id") or kind not in ("PREFERENCE", "FAIRNESS")
+        if priority == "soft" and (
+            law_id or kind not in ("PREFERENCE", "FAIRNESS")
         ):
             raise ValidationError(
                 "법령 또는 필수 규칙을 선택 조건으로 등록할 수 없습니다."
             )
-        self.check_parameters(kind, data["parameters"])
+        self.check_parameters(kind, self.current(data, "parameters"))
         return data
 
     def check_parameters(self, kind, args):
@@ -523,7 +528,7 @@ class ScheduleSerializer(ScopedSerializer):
             workplace=self.workplace,
             start_date__lte=data["end_date"],
             end_date__gte=data["start_date"],
-        ).exists():
+        ).exclude(status="archived").exists():
             raise ValidationError(
                 "기간이 겹칩니다. 기존 근무표에서 새 버전을 생성하세요."
             )

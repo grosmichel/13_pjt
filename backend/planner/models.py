@@ -190,12 +190,17 @@ class CompanyPolicy(models.Model):
     version = models.IntegerField()
     content = models.TextField()
     effective_date = models.DateField()
+    end_date = models.DateField(null=True, blank=True)
 
     class Meta:
         db_table = "company_policy"
         constraints = [
             models.UniqueConstraint(
                 fields=["workplace", "title", "version"], name="uq_company_policy_1"
+            ),
+            models.CheckConstraint(
+                condition=Q(end_date__isnull=True) | Q(end_date__gte=models.F("effective_date")),
+                name="ck_company_policy_dates",
             ),
         ]
 
@@ -302,7 +307,7 @@ class StaffingDemand(models.Model):
 
 
 class WorkPreference(models.Model):
-    """날짜별 요청 (선호·회피·휴무 선호·불가)"""
+    """근무 요청"""
 
     id = models.BigAutoField(primary_key=True)
     employee = models.ForeignKey(
@@ -649,6 +654,13 @@ class Post(models.Model):
 
     id = models.BigAutoField(primary_key=True)
     author = models.ForeignKey("User", on_delete=models.PROTECT, db_column="author_id")
+    workplace = models.ForeignKey(
+        "Workplace", on_delete=models.PROTECT, null=True, blank=True, db_column="workplace_id"
+    )
+    category = models.CharField(
+        max_length=12, choices=[("discussion", "소통"), ("notice", "공지")],
+        default="discussion",
+    )
     title = models.CharField(max_length=150)
     content = models.TextField()
     created_at = models.DateTimeField(default=timezone.now)

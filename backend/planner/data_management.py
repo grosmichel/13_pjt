@@ -91,7 +91,7 @@ def inventory(request, wid):
     today = timezone.localdate()
     contracts = m.EmploymentContract.objects.filter(employee__in=active, effective_from__lte=today)
     current = contracts.filter(Q(effective_to__gte=today) | Q(effective_to__isnull=True))
-    schedules = m.Schedule.objects.filter(workplace=site)
+    schedules = m.Schedule.objects.filter(workplace=site).exclude(status="archived")
     leaves = m.LeaveRequest.objects.filter(employee__workplace=site)
     demands = m.StaffingDemand.objects.filter(workplace=site)
     assignments = m.ShiftAssignment.objects.filter(

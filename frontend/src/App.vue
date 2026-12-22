@@ -4,52 +4,43 @@ import { useRouter, useRoute } from 'vue-router'
 import { useStore } from './store'
 import { api, explain } from './api'
 import Icon from './components/Icon.vue'
+import ThemeToggle from './components/ThemeToggle.vue'
 const s = useStore()
 const router = useRouter()
 const route = useRoute()
 const show = ref(false)
 const busy = ref(false)
 const error = ref('')
-const sections = [
-  [
-    '근무 운영',
-    {
-      '/dashboard': 'home',
-      '/schedules': 'calendar',
-      '/my-schedule': 'calendar',
-      '/leaves': 'leave',
-      '/my-leaves': 'leave',
-      '/adjustments': 'adjust',
-      '/my-consents': 'adjust',
-      '/my-preferences': 'edit',
-    },
-  ],
-  [
-    '사업장 설정',
-    {
-      '/employees': 'users',
-      '/settings/shifts': 'clock',
-      '/settings/demands': 'bars',
-      '/policies': 'policy',
-    },
-  ],
-  ['자료 및 소통', { '/data-management': 'bars', '/datasets': 'books', '/community': 'chat', '/workplaces': 'site' }],
-]
-const groups = computed(() =>
-  sections
-    .map(([name, icons]) => ({
-      name,
-      links: Object.entries(icons)
-        .map(([path, icon]) => ({ path, icon, ...router.resolve(path).meta }))
-        .filter(
-          (item) =>
-            item.role === 'global' ||
-            (s.workplace && (!item.role || item.role === s.workplace.role)),
-        ),
-    }))
-    .filter((g) => g.links.length),
-)
 const active = (path) => route.path === path || route.path.startsWith(path + '/')
+const settings = ['/workplaces', '설정', 'site']
+const managerLinks = [
+  ['/dashboard', '대시보드', 'home'],
+  ['/schedules', '근무표 관리', 'calendar', [
+    ['/schedules', '근무표 목록'], ['/workplace-board', '근무 공지와 소통'], ['/datasets', '근무 사례 추천'],
+  ]],
+  ['/employees', '직원 및 근무 조건', 'users', [
+    ['/employees', '직원·계약'], ['/settings/shifts', '교대 유형'], ['/settings/demands', '인력 수요'],
+    ['/my-preferences', '근무 요청'], ['/data-management', '사업장 데이터'],
+  ]],
+  ['/leaves', '휴가 및 조율', 'leave', [
+    ['/leaves', '휴가 관리'], ['/adjustments', '조건 조율'],
+  ]],
+  ['/policies', '법령 관리', 'policy'],
+  settings,
+]
+const employeeLinks = [
+  ['/my-schedule', '내 근무표', 'calendar', [
+    ['/my-schedule', '월간 달력'], ['/my-preferences', '근무 요청'],
+  ]],
+  ['/my-leaves', '휴가 신청 및 내역', 'leave'],
+  ['/my-consents', '변경 동의', 'adjust'],
+]
+const links = computed(() => !s.workplace ? [settings] : s.manager ? managerLinks : employeeLinks)
+function inArea([path, , , children = []]) {
+  return active(path) || children.some(([child]) => active(child)) ||
+    (path === '/my-schedule' && active('/workplace-board'))
+}
+const tabs = computed(() => links.value.find(inArea)?.[3] || [])
 watch(
   () => route.path,
   () => {
@@ -82,17 +73,17 @@ async function logout() {
         </button>
       </div>
       <nav id="navigation" :class="{ show }" aria-label="주 메뉴">
-        <section v-for="group in groups" :key="group.name">
-          <h2>{{ group.name }}</h2>
+        <p v-if="s.workplace" class="navigation-role">{{ s.manager ? '사업장 관리' : '나의 근무 관리' }}</p>
+        <section>
           <router-link
-            v-for="item in group.links"
-            :key="item.path"
-            :to="item.path"
-            :class="{ current: active(item.path) }"
-            :aria-current="active(item.path) ? 'page' : undefined"
+            v-for="item in links"
+            :key="item[0]"
+            :to="item[0]"
+            :class="{ current: inArea(item) }"
+            :aria-current="inArea(item) ? 'page' : undefined"
             @click="show = false"
           >
-            <Icon :name="item.icon" />{{ item.title }}
+            <Icon :name="item[2]" :size="17" />{{ item[1] }}
           </router-link>
         </section>
       </nav>
@@ -103,9 +94,7 @@ async function logout() {
           ><Icon name="site" /><span>{{ s.workplace?.name || '사업장 선택' }}</span
           ><Icon name="down" :size="15"
         /></router-link>
-        <span v-if="s.user.mode" class="mode"
-          ><i></i>{{ s.user.mode === 'demo' ? '실험' : '운영' }}</span
-        >
+        <span v-if="s.user.mode === 'demo'" class="mode">{{ s.user.mock ? '모의 시연' : '시연 모드' }}</span>
         <details class="account push">
           <summary>
             <span class="avatar">{{ s.user.username[0].toUpperCase() }}</span
@@ -114,14 +103,14 @@ async function logout() {
             ><Icon name="down" :size="14" />
           </summary>
           <div class="card">
-            <strong>{{ s.user.username }} · #{{ s.user.id }}</strong>
+            <strong>{{ s.user.username }}</strong>
             <p>{{ s.user.email }}</p>
             <router-link to="/account" @click="$event.currentTarget.closest('details').open = false">
               계정 설정
             </router-link>
-            <small v-if="s.workplace">사업장 변경 번호 {{ s.workplace.revision }}</small>
           </div>
         </details>
+        <ThemeToggle class="header-theme" />
         <button class="signout" aria-label="로그아웃" :disabled="busy" @click="logout">
           <Icon name="exit" :size="17" /><span>로그아웃</span>
         </button>
@@ -129,16 +118,23 @@ async function logout() {
       <section class="content">
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <h1>{{ route.meta.title }}</h1>
-        <router-view :key="route.fullPath + '-' + s.workplace?.id" />
+        <nav v-if="tabs.length" class="section-tabs" aria-label="업무 하위 메뉴">
+          <router-link v-for="[path, label] in tabs" :key="path" :to="path"
+            :aria-current="active(path) ? 'page' : undefined">{{ label }}</router-link>
+        </nav>
+        <router-view :key="route.path === '/workplaces' ? route.fullPath : route.fullPath + '-' + s.workplace?.id" />
       </section>
     </main>
   </div>
-  <router-view v-else-if="['public', 'entry'].includes(route.meta.role)" :key="route.path" />
+  <template v-else-if="['public', 'entry'].includes(route.meta.role)">
+    <div class="guest-theme"><ThemeToggle /></div>
+    <router-view :key="route.path" />
+  </template>
 </template>
 <style scoped>
 .shell {
   display: grid;
-  grid-template-columns: 232px minmax(0, 1fr);
+  grid-template-columns: 218px minmax(0, 1fr);
   min-height: 100dvh;
 }
 aside {
@@ -146,23 +142,28 @@ aside {
   position: sticky;
   top: 0;
   overflow-y: auto;
-  background: linear-gradient(160deg, #142c54, #0c1c36 80%);
-  color: white;
-  padding: 26px 15px;
+  background: var(--sidebar);
+  border-inline-end: 1px solid var(--line);
+  padding: 23px 13px;
   scrollbar-width: thin;
 }
-nav section {
-  margin-top: 26px;
+.guest-theme {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: 14px;
+  inset-inline-end: 14px;
+}
+#navigation section {
+  margin-top: 12px;
   display: grid;
   gap: 3px;
 }
-nav h2 {
+.navigation-role {
   font-size: 12px;
-  color: #97adcf;
-  letter-spacing: 0.045em;
-  margin: 0 14px 7px;
+  color: var(--muted);
+  margin: 24px 12px 0;
 }
-nav a,
+#navigation a,
 .menu,
 .site-link,
 .signout,
@@ -172,32 +173,52 @@ nav a,
   align-items: center;
   gap: 9px;
 }
-nav a {
-  padding: 11px 14px;
-  gap: 13px;
-  border-radius: 9px;
+#navigation a {
+  min-height: 44px;
+  padding: 9px 11px;
+  gap: 10px;
+  border-radius: 7px;
   font-size: 14px;
-  color: #d1ddef;
-  font-weight: 500;
+  color: var(--text);
 }
-nav a:hover {
-  background: #243e65;
+#navigation a:hover {
+  background: var(--hover);
   text-decoration: none;
 }
-nav .current {
-  color: white;
+#navigation .current {
+  color: var(--blue-ink);
   font-weight: 700;
-  background: #245edf;
-  box-shadow: 0 3px 10px #0519384d;
+  background: var(--blue-soft);
+}
+aside .brand { color: var(--navy); font-size: 19px; }
+.section-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: -10px 0 18px;
+  border-bottom: 1px solid var(--line);
+}
+.section-tabs a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 5px;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-size: 14px;
+}
+.section-tabs a[aria-current='page'] {
+  color: var(--blue);
+  border-color: currentColor;
 }
 header {
   padding: 13px clamp(14px, 2.3vw, 42px);
   border-bottom: 1px solid var(--line);
-  background: #fff;
+  background: var(--panel);
   min-height: 68px;
 }
 .site-link {
-  color: #172c49;
+  color: var(--text);
   max-width: 42%;
 }
 .site-link span {
@@ -215,19 +236,12 @@ header .signout {
 }
 .mode {
   font-size: 12px;
-  color: #875008;
-  background: #fff5df;
-  border: 1px solid #f9e6c4;
+  color: var(--muted);
+  border: 1px solid var(--line);
   padding: 4px 9px;
   border-radius: 20px;
   gap: 6px;
   font-weight: 600;
-}
-.mode i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #df890a;
 }
 .account {
   position: relative;
@@ -238,7 +252,7 @@ header .signout {
   list-style: none;
 }
 .account b {
-  color: #496181;
+  color: var(--muted);
   font-size: 12px;
 }
 .account .card {
@@ -258,8 +272,8 @@ header .signout {
   white-space: nowrap;
 }
 .avatar {
-  background: #e1ecff;
-  color: #1955ca;
+  background: var(--blue-soft);
+  color: var(--blue-ink);
   border-radius: 50%;
   width: 32px;
   height: 32px;
@@ -267,8 +281,8 @@ header .signout {
   place-items: center;
 }
 .signout {
-  color: #50647f;
-  background: white;
+  color: var(--muted);
+  background: var(--panel);
   font-size: 13px;
   border-left: 1px solid var(--line);
   border-radius: 0;
@@ -298,25 +312,28 @@ header .signout {
   .menu {
     display: flex;
     margin-left: auto;
-    background: #ffffff14;
+    background: var(--blue-soft);
+    color: var(--navy);
     min-height: 38px;
   }
-  nav {
+  .header-theme {
+    position: absolute;
+    z-index: 1;
+    inset-block-start: 10px;
+    inset-inline-end: 108px;
+  }
+  #navigation {
     display: none;
   }
-  nav.show {
+  #navigation.show {
     display: block;
     padding-bottom: 6px;
   }
-  nav section {
+  #navigation section {
     margin-top: 14px;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  nav h2 {
-    grid-column: span 2;
-    margin-bottom: 2px;
-  }
-  nav a {
+  #navigation a {
     padding: 11px 9px;
     gap: 8px;
   }

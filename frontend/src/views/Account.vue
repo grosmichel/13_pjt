@@ -62,7 +62,7 @@ function deactivate() {
     <Feedback :busy :error :note />
     <form class="card stack" @submit.prevent="saveProfile">
       <h2>회원정보</h2>
-      <p>{{ store.user.username }} · #{{ store.user.id }}</p>
+      <p>{{ store.user.username }}</p>
       <label>이메일<input v-model.trim="email" maxlength="254" type="email" autocomplete="email" required /></label>
       <div class="row">
         <button :disabled="busy || !dirty">이메일 저장</button>

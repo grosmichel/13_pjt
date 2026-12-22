@@ -21,13 +21,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 # SECURITY WARNING: keep the secret key used in production secret!
 import os
-import warnings
 from tempfile import NamedTemporaryFile
 from dotenv import load_dotenv
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management.utils import get_random_secret_key
 
-load_dotenv(BASE_DIR.parent / ".env")
+load_dotenv(BASE_DIR / ".env")
 env = os.environ.get
 APP_MODE = env("APP_MODE", "demo")
 if APP_MODE not in ("demo", "production"):
@@ -54,7 +53,6 @@ def demo_secret_key():
 SECRET_KEY = env("DJANGO_SECRET_KEY") or ("" if PRODUCTION else demo_secret_key())
 if PRODUCTION and len(SECRET_KEY) < 50:
     raise ImproperlyConfigured("운영용 DJANGO_SECRET_KEY를 설정하세요.")
-# 배포 기본값은 꺼짐. 로컬 개발에서만 DJANGO_DEBUG=1 로 켠다.
 DEBUG = not PRODUCTION and env("DJANGO_DEBUG") == "1"
 ALLOWED_HOSTS = env("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
 CSRF_TRUSTED_ORIGINS = (
@@ -62,15 +60,11 @@ CSRF_TRUSTED_ORIGINS = (
 )
 if not PRODUCTION and env("DJANGO_DEV_ORIGIN"):
     CSRF_TRUSTED_ORIGINS.append(env("DJANGO_DEV_ORIGIN"))
-# 배포 주소(예: https://shift.example.com). 쉼표로 여러 개를 적는다.
-CSRF_TRUSTED_ORIGINS += [o.strip() for o in env("CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
-# HTTPS 로 서비스할 때 켠다 (TLS 를 끝내는 프록시가 X-Forwarded-Proto 를 넘겨야 한다).
-HTTPS = PRODUCTION or env("DJANGO_HTTPS") == "1"
-SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = HTTPS
-SECURE_SSL_REDIRECT = HTTPS
-SECURE_HSTS_SECONDS = int(env("DJANGO_HSTS_SECONDS", "3600")) if HTTPS else 0
-if HTTPS:
+SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = PRODUCTION
+SECURE_SSL_REDIRECT = PRODUCTION
+if PRODUCTION and env("DJANGO_TRUST_HTTPS_PROXY") == "1":
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+SECURE_HSTS_SECONDS = int(env("DJANGO_HSTS_SECONDS", "3600")) if PRODUCTION else 0
 SESSION_COOKIE_HTTPONLY = True
 PUBLIC_APP_URL = env("PUBLIC_APP_URL", "http://127.0.0.1:5173" if not PRODUCTION else "").rstrip("/")
 EMAIL_HOST = env("EMAIL_HOST", "")
@@ -81,62 +75,37 @@ EMAIL_USE_TLS = env("EMAIL_USE_TLS", "1") == "1"
 EMAIL_TIMEOUT = 10
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", "")
 CSRF_FAILURE_VIEW = "planner.common.csrf_failure"
-# DEBUG 와 상관없이 서버 오류(5xx)의 traceback 을 표준 오류로 남긴다 (배포 서비스 로그·로컬 콘솔).
-LOGGING = {
-    "version": 1,
-    "disable_existing_loggers": False,
-    "handlers": {"console": {"class": "logging.StreamHandler"}},
-    "loggers": {"django.request": {"handlers": ["console"], "level": "ERROR", "propagate": False}},
-}
 AI_SERVER_URL = env("AI_SERVER_URL", "http://127.0.0.1:8001").rstrip("/")
 AI_INTERNAL_TOKEN = env("AI_INTERNAL_TOKEN", "")
+AI_MOCK = not PRODUCTION and env("AI_MOCK", "1") == "1"
+AI_CONTRACT = env("AI_CONTRACT", "draft")
+LAW_API_OC = env("LAW_API_OC", "")
+GMS_API_KEY = env("GMS_API_KEY", "")
+GMS_BASE_URL = env("GMS_BASE_URL", "")
+LAW_LLM_MODEL = env("LAW_LLM_MODEL", "")
+LAW_SYNC_INTERVAL_HOURS = int(env("LAW_SYNC_INTERVAL_HOURS", "24"))
+if LAW_SYNC_INTERVAL_HOURS < 1:
+    raise ImproperlyConfigured("LAW_SYNC_INTERVAL_HOURS")
+if AI_CONTRACT not in ("draft", "engine"):
+    raise ImproperlyConfigured("AI_CONTRACT")
 INSTALLED_APPS = [
-    "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
-    "django.contrib.messages",
-    "django.contrib.staticfiles",
     "rest_framework",
     "planner",
+    "lawreview",
 ]
 AUTH_USER_MODEL = "planner.User"
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
-    # DEBUG 를 꺼도 관리자 화면 정적 파일과 빌드된 Vue 화면을 Django 가 직접 내준다.
-    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
-    "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 ROOT_URLCONF = "config.urls"
-TEMPLATES = [
-    {
-        "BACKEND": "django.template.backends.django.DjangoTemplates",
-        "DIRS": [],
-        "APP_DIRS": True,
-        "OPTIONS": {
-            "context_processors": [
-                "django.template.context_processors.request",
-                "django.contrib.auth.context_processors.auth",
-                "django.contrib.messages.context_processors.messages",
-            ],
-        },
-    },
-]
-STATIC_URL = "static/"
-STATIC_ROOT = BASE_DIR / "staticfiles"
-# collectstatic 전에도 앱 정적 파일을 찾는다.
-WHITENOISE_USE_FINDERS = True
-# collectstatic 전(로컬 개발)에는 STATIC_ROOT 가 없어도 위 finders 로 제공되므로 그 경고만 숨긴다.
-warnings.filterwarnings("ignore", message="No directory at: ", category=UserWarning)
-# npm run build 결과가 있으면 같은 주소에서 화면을 제공한다 (/assets/... 와 index.html).
-FRONTEND_DIST = BASE_DIR.parent / "frontend" / "dist"
-if FRONTEND_DIST.is_dir():
-    WHITENOISE_ROOT = FRONTEND_DIST
 WSGI_APPLICATION = "config.wsgi.application"
 DB_ENGINE = env("DB_ENGINE", "sqlite")
 if DB_ENGINE == "mysql":
