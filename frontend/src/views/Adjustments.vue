@@ -22,7 +22,7 @@ const form = ref({
   event_type: route.query.event || 'initial',
   user_request: '',
 })
-const pending = ref(!store.user.mock && route.query.pending === '1')
+const pending = ref(route.query.pending === '1')
 const preapproval = computed(() => selected.value?.event_parameters.review_pending === true)
 const leaveChoices = computed(() =>
   leaves.value.filter((item) => item.status === (pending.value ? 'pending' : 'approved')),
@@ -44,8 +44,7 @@ const valid = computed(() =>
       (form.value.event_type === 'initial'
         ? v.solver_status === 'INFEASIBLE'
         : (form.value.event_type === 'leave' && pending.value && v.finalizable) ||
-          v.status === 'confirmed' ||
-          (store.user.mock && v.solver_status === 'NOT_RUN' && form.value.event_type !== 'repair')),
+          v.status === 'confirmed'),
   ),
 )
 const shift = (id) => (id ? shifts.value.find((s) => s.id === id)?.code || '#' + id : '휴무')
@@ -110,11 +109,14 @@ function create() {
 function act(action, proposal) {
   if (
     action === 'finalize' &&
-    !proposal.mock &&
     !confirm(
       preapproval.value
         ? '동의 내용과 일치하면 휴가를 승인하고 연차를 차감한 뒤 새 버전을 함께 확정할까요?'
-        : '재계산 결과가 동의 내용과 일치하면 새 버전을 확정할까요?',
+        : proposal.metrics.leave_request_ids?.length
+          ? '재계산 결과가 동의 내용과 일치하면 휴가 ' +
+            proposal.metrics.leave_request_ids.length +
+            '건을 취소(연차 복구)하고 새 버전을 확정할까요?'
+          : '재계산 결과가 동의 내용과 일치하면 새 버전을 확정할까요?',
     )
   )
     return
@@ -155,16 +157,11 @@ function respond(c, decision) {
 <template>
   <div class="stack">
     <Feedback :busy :error :note />
-    <p class="warn" v-if="store.user.mock">
-      모의 응답 모드 · 합성 자료로 조율 과정을 시연합니다. 실제 최적화와 근무표 확정은 진행되지
-      않습니다.
-    </p>
     <template v-if="!store.manager">
       <p class="card" v-if="!consents.length && !busy">확인할 동의 요청이 없습니다.</p>
       <article class="card stack" v-for="c in consents" :key="c.id">
         <h2>
           조율 요청 #{{ c.request_id }} · <State :value="c.status" />
-          {{ c.mock ? '모의 대안' : '' }}
         </h2>
         <p>{{ c.explanation }}</p>
         <p v-if="c.status === 'pending'" class="muted">
@@ -176,6 +173,10 @@ function respond(c, decision) {
         </p>
         <p v-for="r in c.preferences" :key="r.id">
           선호 제외 · {{ r.work_date }} {{ kinds[r.request_type] }} {{ shift(r.shift_id) }}
+        </p>
+        <p v-for="l in c.leaves" :key="'leave-' + l.id">
+          휴가 취소 · #{{ l.id }} {{ l.start_at.slice(0, 16).replace('T', ' ') }} ~
+          {{ l.end_at.slice(0, 16).replace('T', ' ') }} · 동의하면 이날 근무하고 연차는 복구됩니다.
         </p>
         <details v-if="c.assignments.length">
           <summary>변경 후 내 배정 {{ c.assignments.length }}건</summary>
@@ -196,7 +197,7 @@ function respond(c, decision) {
           <label
             >발생 사유<select v-model="form.event_type" @change="form.base_version_id = null">
               <option v-for="(label, k) in labels" :key="k" :value="k">
-                {{ k === 'leave' && store.user.mock ? '승인 휴가' : label }}
+                {{ label }}
               </option>
             </select></label
           >
@@ -225,7 +226,7 @@ function respond(c, decision) {
             >
             <label>결근일<input type="date" required v-model="absence.work_date" /></label>
           </template>
-          <label v-if="form.event_type === 'leave' && !store.user.mock"
+          <label v-if="form.event_type === 'leave'"
             >검토 단계
             <select v-model="pending" @change="resetLeave">
               <option :value="false">승인 후 재조율</option>
@@ -244,9 +245,6 @@ function respond(c, decision) {
         <p v-if="form.event_type === 'leave' && pending" class="warn">
           초안은 대안 비교까지만 가능합니다. 확정표는 직원 동의 후 관리자가 재계산과 승인을
           요청하면, 결과가 일치할 때만 차감됩니다.
-        </p>
-        <p v-if="form.event_type === 'leave' && store.user.mock" class="warn">
-          모의 재계산은 해당 날짜와 직원에 일치하는 교환 사례가 있을 때만 가능합니다.
         </p>
         <p class="muted" v-if="!valid.length && !busy">
           해당 사유에 사용할 버전이 없습니다. <router-link to="/schedules">근무표 확인</router-link>
@@ -336,12 +334,6 @@ function respond(c, decision) {
       </section>
       <section class="card stack" v-if="selected.proposals.some((p) => p.proposal_hash)">
         <h2>대안별 영향 비교</h2>
-        <p
-          v-if="selected.event_type === 'initial' && selected.proposals.some((p) => p.mock)"
-          class="warn"
-        >
-          같은 합성 배정표를 사용합니다. 제외하는 선호와 동의 대상이 다릅니다.
-        </p>
         <div class="scroll">
           <table>
             <thead>
@@ -380,7 +372,7 @@ function respond(c, decision) {
         <article class="card stack" v-for="p in selected.proposals" :key="p.id">
           <div class="row">
             <h2>대안 {{ p.option_number }}</h2>
-            <State :value="p.status" /><span class="badge" v-if="p.mock">모의</span>
+            <State :value="p.status" />
           </div>
           <p>{{ p.explanation || '설명이 제공되지 않았습니다.' }}</p>
           <p class="muted">
@@ -395,6 +387,10 @@ function respond(c, decision) {
           <p v-for="r in p.metrics.preferences" :key="r.id">
             선호 제외 · {{ employee(r.employee_id) }} {{ r.work_date }} {{ kinds[r.request_type] }}
             {{ shift(r.shift_id) }}
+          </p>
+          <p v-for="l in p.metrics.leaves" :key="'leave-' + l.id">
+            휴가 취소 · {{ employee(l.employee_id) }} #{{ l.id }}
+            {{ l.start_at.slice(0, 16).replace('T', ' ') }} ~ {{ l.end_at.slice(0, 16).replace('T', ' ') }}
           </p>
           <p v-for="r in p.changes" :key="r.employee_id + '-' + r.work_date">
             {{ employee(r.employee_id) }} · {{ r.work_date }} · {{ shift(r.old_shift_id) }} →
@@ -420,9 +416,8 @@ function respond(c, decision) {
             선택 및 동의 요청
           </button>
           <template v-if="p.status === 'selected' && selected.status === 'selected'">
-            <p v-if="p.metrics.preview_verified" class="warn">모의 재계산 검증 완료 · 확정 불가</p>
             <p
-              v-else-if="
+              v-if="
                 !p.consent_status.length || p.consent_status.some((c) => c.status !== 'accepted')
               "
               class="muted"
@@ -431,10 +426,10 @@ function respond(c, decision) {
             </p>
             <button v-else :disabled="busy" @click="act('finalize', p)">
               {{
-                p.mock
-                  ? '모의 재계산'
-                  : preapproval
-                    ? '재계산 후 휴가 승인·차감 및 확정'
+                preapproval
+                  ? '재계산 후 휴가 승인·차감 및 확정'
+                  : p.metrics.leave_request_ids?.length
+                    ? '재계산 후 휴가 취소 및 확정'
                     : '재계산 및 일치 시 확정'
               }}
             </button>
