@@ -114,8 +114,14 @@ def _rules(payload, first, last, report):
             raise ValueError("규칙 형식 오류")
         args = rule["parameters"].copy()
         if rule.get("company_policy_id") is not None and "company_policies" in payload:
+            # 같은 제목의 규정 계열 중 기간 시작일에 시행 중인 버전이 있어야 한다.
             policy = policies.get(rule["company_policy_id"])
-            if not policy or _day(policy["effective_date"]) > first:
+            if not policy or not any(
+                p.get("title") == policy.get("title")
+                and _day(p["effective_date"]) <= first
+                and (p.get("end_date") is None or _day(p["end_date"]) >= first)
+                for p in policies.values()
+            ):
                 report("POLICY_REVIEW_REQUIRED", rule=name)
         if rule.get("workplace_id", payload["workplace_id"]) != payload["workplace_id"]:
             report("WORKPLACE_MISMATCH")
@@ -492,7 +498,7 @@ VIOLATION_LABELS = {
     "CONTRACT_WEEKLY_MAX": "계약 주 소정근로 초과",
     "DAILY_MAX": "1일 최대 실근로 초과",
     "FIXED_ASSIGNMENT": "고정 배정이 빠짐",
-    "FIXED_PREFERENCE": "조율할 수 없는 근무 요청 위반",
+    "FIXED_PREFERENCE": "조율할 수 없는 날짜별 근무사항 위반",
     "HISTORY_INTERVALS_REQUIRED": "이전 근무 이력 확인 필요",
     "HISTORY_OVERLAP": "이전 근무 이력이 기간과 겹침",
     "INCONSISTENT_SHIFT_FAMILY": "근무군 안의 교대 시각이 다름",
@@ -500,7 +506,7 @@ VIOLATION_LABELS = {
     "INVALID_CONTRACT": "계약 기간 오류",
     "INVALID_DEMAND": "인력 수요 오류",
     "INVALID_EMPLOYEE": "근무할 수 없는 직원에게 배정",
-    "INVALID_PREFERENCE": "근무 요청 형식 오류",
+    "INVALID_PREFERENCE": "날짜별 근무사항 형식 오류",
     "INVALID_SHIFT": "없는 교대에 배정",
     "INVALID_STRUCTURE": "계산 결과 형식 오류",
     "LAW_REVIEW_REQUIRED": "법령 규칙 확인 필요",
@@ -530,9 +536,24 @@ VIOLATION_LABELS = {
 }
 
 
+SOFT_RULE_LABELS = {"PREFERENCE": "근무 희망 반영", "FAIRNESS": "근무 공평성"}
+
+
+def rule_label(name):
+    return HARD_RULES.get(name, {}).get("label") or SOFT_RULE_LABELS.get(name, name)
+
+
+def describe_violations(violations, limit=4):
+    """같은 문장은 한 번만 쓰고, 많으면 앞의 몇 개와 나머지 건수만 보여준다."""
+    texts = list(dict.fromkeys(describe_violation(v) for v in violations))
+    shown = ", ".join(texts[:limit])
+    return shown + (f" 외 {len(texts) - limit}건" if len(texts) > limit else "")
+
+
 def describe_violation(violation):
-    """화면 안내용 한국어 문장. 직원·날짜·주가 있으면 함께 적는다."""
+    """화면 안내용 한국어 문장. 규칙·직원·날짜·주가 있으면 함께 적는다."""
     where = [
+        rule_label(violation["rule"]) if violation.get("rule") else "",
         f"직원 #{violation['employee_id']}" if "employee_id" in violation else "",
         violation.get("work_date") or (f"{violation['week']} 주" if "week" in violation else ""),
     ]

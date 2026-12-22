@@ -20,7 +20,7 @@ const managerLinks = [
   ]],
   ['/employees', '직원 및 근무 조건', 'users', [
     ['/employees', '직원·계약'], ['/settings/shifts', '교대 유형'], ['/settings/demands', '인력 수요'],
-    ['/my-preferences', '근무 요청'], ['/data-management', '사업장 데이터'],
+    ['/my-preferences', '근무사항'], ['/data-management', '사업장 데이터'],
   ]],
   ['/leaves', '휴가 및 조율', 'leave', [
     ['/leaves', '휴가 관리'], ['/adjustments', '조건 조율'],
@@ -32,7 +32,7 @@ const managerLinks = [
 ]
 const employeeLinks = [
   ['/my-schedule', '내 근무표', 'calendar', [
-    ['/my-schedule', '월간 달력'], ['/my-preferences', '근무 요청'],
+    ['/my-schedule', '월간 달력'], ['/my-preferences', '날짜별 근무사항'],
   ]],
   ['/my-leaves', '휴가 신청 및 내역', 'leave'],
   ['/my-consents', '변경 동의', 'adjust'],

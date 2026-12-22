@@ -98,7 +98,11 @@ def create_record(serializer, context):
         latest = model.objects.filter(
             workplace=workplace, title=serializer.validated_data["title"]
         ).aggregate(highest=Max("version"))["highest"]
-        serializer.save(workplace=workplace, version=(latest or 0) + 1)
+        policy = serializer.save(workplace=workplace, version=(latest or 0) + 1)
+        if latest:
+            from .services import carry_policy_rules
+
+            carry_policy_rules(policy)
     elif model is m.ConstraintRule:
         serializer.save(workplace=workplace, status="pending")
     elif model is m.Schedule:

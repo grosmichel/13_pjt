@@ -62,7 +62,7 @@ watch([employee, start, end], async ([id, first, last], _, onCleanup) => {
       </label>
       <p v-if="!startDate" class="muted">기간을 선택하기 전에는 오늘의 교대를 조회합니다.</p>
       <p v-if="employee" class="muted">
-        {{ start }}<span v-if="start !== end"> ~ {{ end }}</span> · 계약, 휴가, 근무 요청과 확정 배정 기준입니다.
+        {{ start }}<span v-if="start !== end"> ~ {{ end }}</span> · 계약, 휴가, 날짜별 근무사항과 확정 배정 기준입니다.
         최종 배정에는 전체 직원의 조건이 함께 적용됩니다.
       </p>
       <p v-if="busy" role="status">가능 시간을 조회하고 있습니다…</p>

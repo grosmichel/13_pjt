@@ -268,6 +268,30 @@ class LawRule(models.Model):
         db_table = "law_rule"
 
 
+class Holiday(models.Model):
+    """공휴일. workplace 가 비어 있으면 특일 정보 API로 받은 법정 공휴일(전 사업장 공통),
+    값이 있으면 그 사업장 관리자가 추가한 휴일이다. 표시용이며 근무표 계산에는 쓰지 않는다."""
+
+    id = models.BigAutoField(primary_key=True)
+    workplace = models.ForeignKey(
+        "Workplace", on_delete=models.CASCADE, db_column="workplace_id", null=True, blank=True
+    )
+    date = models.DateField()
+    name = models.CharField(max_length=100)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = "holiday"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["date"], condition=Q(workplace__isnull=True), name="uq_holiday_national"
+            ),
+            models.UniqueConstraint(
+                fields=["workplace", "date"], condition=Q(workplace__isnull=False), name="uq_holiday_workplace"
+            ),
+        ]
+
+
 class ShiftType(models.Model):
     """교대 유형"""
 
@@ -326,7 +350,7 @@ class StaffingDemand(models.Model):
 
 
 class WorkPreference(models.Model):
-    """근무 요청"""
+    """날짜별 근무사항"""
 
     id = models.BigAutoField(primary_key=True)
     employee = models.ForeignKey(

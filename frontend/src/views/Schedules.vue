@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useWork } from '../work'
 import { api, explain } from '../api'
@@ -10,6 +10,7 @@ import EmployeeAvailability from '../components/EmployeeAvailability.vue'
 import PersonalCalendar from '../components/PersonalCalendar.vue'
 import WorkplaceUpdates from '../components/WorkplaceUpdates.vue'
 import { formatDuration } from '../duration'
+import { holidayMap } from '../holidays'
 const route = useRoute(),
   router = useRouter(),
   id = Number(route.params.id)
@@ -126,6 +127,21 @@ const differences = computed(() => {
     .sort((a, b) => a[0].localeCompare(b[0]))
 })
 const assignments = computed(() => v.value?.assignments || [])
+// 기간 안의 공휴일과 공휴일 근무 배정 수. 엔진은 공휴일을 모르므로 법적 처리를 안내만 한다.
+const holidays = ref({})
+watch(
+  () => [schedule.value?.start_date, schedule.value?.end_date],
+  async ([start, end]) => {
+    holidays.value = start ? await holidayMap(base, start, end) : {}
+  },
+  { immediate: true },
+)
+const holidayWork = computed(() => {
+  const days = Object.keys(holidays.value)
+  if (!days.length) return null
+  const count = assignments.value.filter((a) => holidays.value[a.work_date] && !a.leave_conflict).length
+  return { days: days.map((d) => Number(d.slice(5, 7)) + '/' + Number(d.slice(8)) + ' ' + holidays.value[d]), count }
+})
 const versionLabels = {
   confirmed: '확정', draft: '초안', failed: '계산 실패', superseded: '이전 확정', invalidated: '재검증 필요',
 }
@@ -369,6 +385,11 @@ function calculate(publish) {
               <dd>{{ v.metrics.D }}명</dd>
             </div>
           </dl>
+          <p v-if="holidayWork" class="notice" role="note">
+            기간에 휴일이 있습니다 ({{ holidayWork.days.join(', ') }}) · 휴일 근무 배정 {{ holidayWork.count }}건.
+            상시 5인 이상 사업장에서 법정 공휴일 근무는 근로자 동의와 휴일근로 가산수당 지급, 또는 근로자대표 서면 합의에 따른
+            휴일 대체가 필요합니다. 사업장 휴일 근무는 취업규칙 등 사내 규정을 따릅니다. 근무표 계산과 AI 검토는 이 조건을 확인하지 않습니다.
+          </p>
           <p v-if="v.status === 'invalidated'" class="warn">입력이 변경되었습니다. 근무표를 다시 계산하세요.</p>
           <p v-if="v.solver_status === 'UNKNOWN'" class="warn">
             제한 시간 내 판정하지 못했습니다. 조건을 확인하고 다시 계산하세요.
@@ -426,6 +447,7 @@ function calculate(publish) {
             <ul v-if="engineReview.recommendations.length">
               <li v-for="(recommendation, index) in engineReview.recommendations" :key="index">{{ named(recommendation) }}</li>
             </ul>
+            <p v-if="holidayWork" class="muted">휴일 관련 조건(휴일근로 가산수당·휴일 대체)은 이 검토의 범위 밖입니다.</p>
             <p v-if="engineReview.model || engineReview.reviewed_at" class="muted">
               <span v-if="engineReview.model">{{ engineReview.model }}</span>
               <time v-if="engineReview.reviewed_at" :datetime="engineReview.reviewed_at">
@@ -456,6 +478,7 @@ function calculate(publish) {
       :demands
       :start="schedule.start_date"
       :end="schedule.end_date"
+      :base
     />
     <template v-if="store.manager && schedule">
       <div class="schedule-support">
@@ -556,6 +579,7 @@ function calculate(publish) {
 .stats small { color: var(--muted); font-size: 12px; }
 .stats .alert { background: var(--red-soft); border-color: transparent; }
 .stats .alert dd { color: var(--red-ink); }
+.notice { margin: 0; padding: 12px 16px; border-radius: 12px; background: var(--amber-soft); color: var(--amber-ink); font-size: 14px; }
 .version-controls {
   padding-top: 12px;
   border-top: 1px solid var(--line);

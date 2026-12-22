@@ -1,8 +1,10 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, nextTick, onMounted } from 'vue'
 import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import Feedback from '../components/Feedback.vue'
 import LawReview from '../components/LawReview.vue'
+import DemandCalendar from '../components/DemandCalendar.vue'
+import { holidayMap } from '../holidays'
 import { useWork } from '../work'
 import { titles, fields, skillName } from '../records'
 import { api, list } from '../api'
@@ -104,6 +106,21 @@ async function load() {
     include_ended: includeEndedPolicies.value,
   })
   else records.value = tab.value === 'law-versions' ? await list('law-versions/') : await rows(path.value)
+  await loadHolidays()
+}
+// 인력 수요는 기본으로 달력(공휴일 포함)으로 보여주고, 목록 보기로 전환할 수 있다.
+const calendarView = ref(true)
+const formAtBottom = computed(() => tab.value === 'demands' && calendarView.value)
+const pickedDay = ref(null) // 달력에서 고른 날. 위쪽 등록 버튼도 이 날짜로 폼을 채운다.
+function createOn(date) {
+  start()
+  form.value.work_date = date
+}
+// 인력 수요 목록의 근무일 옆에 공휴일 이름을 붙인다.
+const holidays = ref({})
+async function loadHolidays() {
+  const dates = tab.value === 'demands' ? records.value.map((r) => r.work_date).sort() : []
+  holidays.value = dates.length ? await holidayMap(base, dates[0], dates.at(-1)) : {}
 }
 async function loadEmployees(page) {
   const params = { page, q: appliedQuery.value, ordering: employeeOrder.value }
@@ -151,7 +168,10 @@ function start(item) {
     if (item && type === 'skills') value = value.join(', ')
     form.value[key] = value
   }
-  window.scrollTo({ top: 0, behavior: 'smooth' })
+  // 인력 수요 달력에서는 폼이 달력 아래에 열리므로 그 위치로 내려간다.
+  if (formAtBottom.value)
+    nextTick(() => document.querySelector('#demand-form-slot form')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
+  else window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 function save() {
   run(async () => {
@@ -237,6 +257,7 @@ function locked(key) {
   )
 }
 function display(value, type, row, key) {
+  if (type === 'date' && key === 'work_date' && holidays.value[value]) return value + ' · ' + holidays.value[value]
   if (type === 'bool') return value ? '예' : '아니요'
   if (type === 'skills') return value.map(skillName).join(', ') || '—'
   if (type === 'json') return JSON.stringify(value)
@@ -277,6 +298,7 @@ function display(value, type, row, key) {
         <option v-for="o in choices.employees" :key="o.id" :value="o.id">{{ o.name }}</option>
       </select>
     </label>
+    <Teleport defer to="#demand-form-slot" :disabled="!formAtBottom">
     <form class="card stack" v-if="form" @submit.prevent="save">
       <h2>{{ titles[tab] }} {{ editing ? '수정' : '등록' }}</h2>
       <fieldset class="grid" :disabled="busy">
@@ -329,6 +351,7 @@ function display(value, type, row, key) {
         ><button class="secondary" type="button" @click="form = null">취소</button>
       </div>
     </form>
+    </Teleport>
     <form v-if="tab === 'company-policies' && endingPolicy" class="card stack" @submit.prevent="endPolicy">
       <h2>{{ endingPolicy.title }} 사용 종료</h2>
       <label>마지막 적용일<input v-model="endingPolicy.end_date" required type="date" :min="endingPolicy.effective_date" /></label>
@@ -348,7 +371,7 @@ function display(value, type, row, key) {
           placeholder="목록에서 검색"
           class="push"
         />
-        <button v-if="editable && !form && !endingPolicy" :disabled="busy" @click="start()">
+        <button v-if="editable && !form && !endingPolicy" :disabled="busy" @click="tab === 'demands' && calendarView && pickedDay ? createOn(pickedDay) : start()">
           + {{ titles[tab] }} 등록
         </button>
       </div>
@@ -381,7 +404,26 @@ function display(value, type, row, key) {
           {{ grouped ? '요일별로 펼쳐 수정' : '직원별로 묶어 보기' }}
         </button>
       </div>
-      <div v-if="!filtered.length && !busy && !error && tab === 'law-versions' && !records.length" class="stack">
+      <div v-if="tab === 'demands'" class="row">
+        <button type="button" class="secondary" :disabled="!!form" @click="calendarView = !calendarView; calendarView || run(loadHolidays)">
+          {{ calendarView ? '목록으로 보기' : '달력으로 보기' }}
+        </button>
+      </div>
+      <DemandCalendar
+        v-if="tab === 'demands' && calendarView"
+        :base
+        :demands="records"
+        :shifts="choices.shifts || []"
+        :editable="mutable"
+        :busy
+        @create="createOn"
+        @select="pickedDay = $event"
+        @edit="start"
+        @remove="action"
+      >
+        <div id="demand-form-slot"></div>
+      </DemandCalendar>
+      <div v-else-if="!filtered.length && !busy && !error && tab === 'law-versions' && !records.length" class="stack">
         <p>저장된 법령 원문이 없습니다.</p>
         <p v-if="canReviewLaws" class="muted">
           위의 법령 검토에서 기간별 검증본 갱신을 펼치세요.
