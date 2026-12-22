@@ -7,18 +7,11 @@ from urllib.parse import urlsplit
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
+from engine.rules.catalog import HARD_RULES, SOFT_RULES, STRICTEST, engine_field, fixed_mismatch
+
 from .common import Conflict
 
 
-RULE_FIELDS = {
-    "DAILY_MAX": ("max_daily_minutes", "minutes", min),
-    "WEEKLY_MAX": ("max_weekly_minutes", "minutes", min),
-    "MIN_REST": ("min_rest_minutes", "minutes", max),
-    "MAX_CONSECUTIVE_DAYS": ("max_consecutive_days", "days", min),
-}
-# 엔진 입력의 다른 자리로 이미 표현되는 규칙: 계약 주 상한(employees.max_weekly_minutes),
-# 승인 휴가(availability), 최소·권장 인원(demands), 자격(demands.required_role), 선호·형평(목표 P·F)
-REPRESENTED = {"CONTRACT_WEEKLY_MAX", "APPROVED_LEAVE", "MIN_STAFF", "SKILL_REQUIREMENT", "PREFERENCE", "FAIRNESS"}
 
 
 def loopback_engine(url):
@@ -36,34 +29,33 @@ def loopback_engine(url):
 
 def engine_rule_inputs(rules):
     """반환: (엔진 rules, 직원 ID 문자열별 지정 휴무 요일)"""
-    result = {"approved": False}
+    result = {}
     rest_weekdays = {}
+    # 규칙 종류와 엔진 필드의 대응은 engine/rules/catalog.py 에서만 정의한다.
     for rule in rules:
         kind, parameters = rule["rule_type"], rule["parameters"]
-        if kind in RULE_FIELDS:
-            key, parameter, combine = RULE_FIELDS[kind]
+        if kind in SOFT_RULES:
+            continue  # 목표 P·F 로 반영
+        if kind not in HARD_RULES or fixed_mismatch(kind, parameters):
+            raise ValidationError(f"팀장 엔진이 이 규칙을 지원하지 않습니다 ({kind}).")
+        if spec := engine_field(kind):
+            key, parameter, bound = spec
             value = parameters[parameter]
-            result[key] = combine(result.get(key, value), value)
-        elif kind == "WEEKLY_REST":
-            days = parameters["min_days_off"]
-            result["weekly_rest_min_days"] = max(result.get("weekly_rest_min_days", days), days)
-            rest_weekdays.update(parameters.get("paid_rest_weekday_by_employee", {}))
+            result[key] = STRICTEST[bound](result.get(key, value), value)
+            if kind == "WEEKLY_REST":
+                rest_weekdays.update(parameters.get("paid_rest_weekday_by_employee", {}))
         elif kind == "BREAK_MIN":
             tiers = [
                 {"work_minutes": work, "break_minutes": parameters[name]}
                 for work, name in ((240, "at_240_minutes"), (480, "at_480_minutes"))
                 if parameters.get(name)
             ]
-            result["break_tiers"] = sorted((result.get("break_tiers") or []) + tiers, key=lambda t: t["work_minutes"])
-        elif kind == "BREAK_COVERAGE":
-            value = parameters["minimum_present_by_family"]
-            result["break_coverage_min"] = max(result.get("break_coverage_min", value), value)
-        elif kind == "ONE_SHIFT_PER_DAY" and parameters.get("max", 1) == 1:
-            continue
-        elif kind in REPRESENTED:
-            continue
-        else:
-            raise ValidationError(f"팀장 엔진이 이 규칙을 지원하지 않습니다 ({kind}).")
+            # 법령·사내 규정이 같은 근로시간 기준을 가지면 긴 휴게를 쓴다.
+            merged = {t["work_minutes"]: t["break_minutes"] for t in result.get("break_tiers") or []}
+            for t in tiers:
+                merged[t["work_minutes"]] = max(merged.get(t["work_minutes"], 0), t["break_minutes"])
+            result["break_tiers"] = [{"work_minutes": k, "break_minutes": v} for k, v in sorted(merged.items())]
+        # 나머지(ONE_SHIFT_PER_DAY, 계약·휴가·인원·자격)는 엔진 입력의 다른 자리로 표현된다.
     return result, rest_weekdays
 
 
@@ -118,8 +110,8 @@ def pattern_windows(patterns, days):
 
 
 def available_windows(employees, days, unavailable, approved_leave, shifts, patterns):
-    """날짜별 근무 가능 시간대. 근무 가능 패턴에서 시작해, 종일 불가는 그날을 빼고
-    승인 휴가와 특정 교대 불가는 그 시간만큼 잘라 낸다."""
+    """날짜별 근무 가능 시간대. 근무 가능 패턴에서 시작해, 종일 불가는 그날을 빼고 승인 휴가는 그 시간만큼 잘라 낸다.
+    특정 교대 불가는 시간대를 자르지 않고 blocked_codes 로 그 교대만 막는다 (같은 시간대의 다른 교대는 가능)."""
     base = pattern_windows(patterns, days)
     configured_employees = {pattern["employee_id"] for pattern in patterns}
     blocked = {(row["employee_id"], row["work_date"]) for row in unavailable if row["request_type"] == "unavailable_day"}
@@ -128,13 +120,6 @@ def available_windows(employees, days, unavailable, approved_leave, shifts, patt
         cuts.setdefault(row["employee_id"], []).append((
             datetime.fromisoformat(row["start_at"]), datetime.fromisoformat(row["end_at"])
         ))
-    for row in unavailable:
-        if row["request_type"] == "unavailable_shift":
-            start, end = shifts[row["shift_id"]]
-            midnight = timezone.make_aware(datetime.combine(date.fromisoformat(row["work_date"]), time.min))
-            cuts.setdefault(row["employee_id"], []).append(
-                (midnight + timedelta(minutes=start), midnight + timedelta(minutes=end))
-            )
     for day in days:
         midnight = timezone.make_aware(datetime.combine(day, time.min))
         date_key = day.isoformat()
@@ -160,6 +145,19 @@ def available_windows(employees, days, unavailable, approved_leave, shifts, patt
                     "date": date_key,
                     "windows": [{"start_minute": a, "end_minute": b} for a, b in windows],
                 }
+
+
+def blocked_codes(unavailable, codes):
+    """특정 교대 불가 -> {(직원 ID 문자열, 날짜 문자열): [근무 코드]}"""
+    result = {}
+    for row in unavailable:
+        if row["request_type"] == "unavailable_shift":
+            result.setdefault((str(row["employee_id"]), row["work_date"]), set()).add(codes[row["shift_id"]])
+    return {key: sorted(values) for key, values in result.items()}
+
+
+def window_fits(start, end, windows):
+    return any(w["start_minute"] <= start and end <= w["end_minute"] for w in windows)
 
 
 def leave_days(approved_leave, days):
@@ -207,6 +205,13 @@ def to_engine_request(data):
     기간 뒤의 확정 배정은 넣지 않고 Django 독립 검증이 경계를 확인한다."""
     if data["mode"] not in ("GENERATE", "REPAIR", "LEAVE_CHECK"):
         raise Conflict("지원하지 않는 계산 방식입니다.")
+    # 조율할 수 없는 근무 요청(relaxable=False)은 엔진의 필수 조건이다.
+    # 휴무·회피 요청은 근무 불가와 같이 근무 가능 시간에서 빼고, 근무 선호는 아래에서 잠금 배정으로 넣는다.
+    fixed_requests = [p for p in data["preferences"] if p.get("relaxable") is not True]
+    data = dict(data, unavailable=[*data["unavailable"], *(
+        dict(p, request_type="unavailable_day" if p["request_type"] == "prefer_off" else "unavailable_shift")
+        for p in fixed_requests if p["request_type"] in ("prefer_off", "avoid_shift")
+    )])
     rules, rest_weekdays = engine_rule_inputs(data["verified_rules"])
     first, last = data["start_date"], data["end_date"]
     start = date.fromisoformat(first)
@@ -240,6 +245,23 @@ def to_engine_request(data):
     codes = {s["id"]: s["code"] for s in data["shifts"]}
     spans = {s["id"]: shift_minutes(s) for s in data["shifts"]}
     families = data.get("shift_families", {})
+    if rules.get("break_coverage_min"):
+        # 휴게 중 재실 인원은 수요가 있는 교대마다 근무군이 있고, 근무군 안의 교대 시각이 같아야 확인할 수 있다.
+        demand_shifts = sorted({d["shift_id"] for d in data["demands"]}, key=lambda sid: codes[sid])
+        unnamed = [codes[sid] for sid in demand_shifts if not families.get(str(sid))]
+        if unnamed:
+            raise ValidationError(
+                f"근무군이 지정되지 않은 교대가 있습니다 ({', '.join(unnamed)}). "
+                "사내 규정 규칙의 '휴게 중 근무군 최소 인원'에서 교대별 근무군을 지정하세요."
+            )
+        bounds = {}
+        for sid in demand_shifts:
+            bounds.setdefault(families[str(sid)], set()).add(spans[sid])
+        mixed = sorted(family for family, values in bounds.items() if len(values) > 1)
+        if mixed:
+            raise ValidationError(
+                f"근무군 {', '.join(mixed)}의 교대는 시작·종료 시각이 같아야 합니다. 교대별 근무군 지정을 확인하세요."
+            )
     shifts = [
         {"code": s["code"], "start_minute": spans[s["id"]][0], "end_minute": spans[s["id"]][1],
          "break_minutes": s["break_minutes"], "family": families.get(str(s["id"]), ""),
@@ -255,19 +277,42 @@ def to_engine_request(data):
         h for h in data["historical_assignments"]
         if h["work_date"] < first and str(h["employee_id"]) in staff_ids
     ]
+    availability = list(available_windows(
+        employees, days, data["unavailable"], data["approved_leave"], spans, data.get("availability_patterns", [])
+    ))
+    blocked = blocked_codes(data["unavailable"], codes)
+    for item in availability:
+        if codes_off := blocked.get((item["emp_id"], item["date"])):
+            item["blocked_shift_codes"] = codes_off
+    windows = {(item["emp_id"], item["date"]): item["windows"] for item in availability}
+    required = [p for p in fixed_requests if p["request_type"] == "prefer_shift" and first <= p["work_date"] <= last]
+    for p in required:
+        start_minute, end_minute = spans[p["shift_id"]]
+        day = date.fromisoformat(p["work_date"])
+        following = (day + timedelta(days=1)).isoformat()
+        if codes[p["shift_id"]] in blocked.get((str(p["employee_id"]), p["work_date"]), []) or not window_fits(start_minute, min(end_minute, 1440), windows.get((str(p["employee_id"]), p["work_date"]), [])) or (
+            end_minute > 1440 and following <= last
+            and not window_fits(0, end_minute - 1440, windows.get((str(p["employee_id"]), following), []))
+        ):
+            raise ValidationError(
+                f"{p['work_date']} 조율할 수 없는 근무 요청(직원 #{p['employee_id']})이 휴가나 근무 불가 시간과 겹칩니다. "
+                "요청을 조율 가능으로 바꾸거나 삭제하세요."
+            )
     locked = {}
-    for row in [*earlier, *data["fixed_assignments"], *data.get("target_assignments", [])]:
+    for row in [*earlier, *data["fixed_assignments"], *data.get("target_assignments", []), *required]:
         item = dict(ref(row), is_locked=True)
         locked[(item["date"], item["emp_id"], item["shift_code"])] = item
     event = data.get("event") or {}
     protected = {event.get("leave_request_id"), *event.get("parameters", {}).get("pending_ids", [])} - {None}
-    availability = list(available_windows(
-        employees, days, data["unavailable"], data["approved_leave"], spans, data.get("availability_patterns", [])
-    ))
     leave_options = list(adjustable_leave(employees, days, data, spans, availability, protected))
-    # 날짜별 요청 중 희망(선호·회피·휴무 선호)은 목표 P 로, 불가는 위에서 근무 가능 시간으로 반영했다.
+    for item in leave_options:
+        if codes_off := blocked.get((item["emp_id"], item["date"])):
+            item["blocked_shift_codes"] = codes_off
+    # 조율 가능한 요청(선호·회피·휴무 선호)은 목표 P 로, 불가와 조율 불가 요청은 위에서 필수 조건으로 반영했다.
     preferred, avoided, off = {}, {}, set()
     for p in data["preferences"]:
+        if p.get("relaxable") is not True:
+            continue
         key = (str(p["employee_id"]), p["work_date"])
         if p["request_type"] == "prefer_shift" and p.get("shift_id") in codes:
             preferred.setdefault(key, []).append(codes[p["shift_id"]])
@@ -282,7 +327,6 @@ def to_engine_request(data):
         item["prefer_off"] = key in off
     return {
         "mode": data["mode"],
-        "law_version": {"id": "web-demo", "confirmed": False},
         "horizon": {"start_date": min([first] + [h["work_date"] for h in earlier]), "end_date": last},
         "rules": rules,
         "employees": employees,
@@ -333,7 +377,8 @@ def suggestion_rows(raw, staff, shift_ids, leaves=None, window=None):
             for s in raw.get("shift_adjustments", [])
         ],
         "remaining_shortages": [
-            {"work_date": s["date"], "shift_codes": s["shift_code"].split("+"),
+            {"work_date": s["date"], "shift_codes": s["shift_code"].split("+"), "kind": s.get("kind", "demand"),
+             "required_count": s["required_count"], "assigned_count": s["assigned_count"],
              "missing_count": s["missing_count"], "missing_role": s["missing_role"]}
             for s in raw.get("shortages", [])
         ],
@@ -391,23 +436,42 @@ def engine_rules(rules):
 
 
 def engine_diagnostics(data, raw, shift_ids):
+    """엔진 부족 보고 -> 업무 ID. 수요 부족(kind=demand)은 (날짜, 근무)의 수요와,
+    휴게 중 재실 부족(kind=break_coverage)은 승인된 최소 재실 인원과 맞는지 확인한다.
+    자격만 부족한 수요는 missing 이 0 이고 role 이 있다."""
     demands = {(row["work_date"], row["shift_id"]): row for row in data["demands"]}
+    coverage = engine_rule_inputs(data["verified_rules"])[0].get("break_coverage_min")
     shortages = []
     seen = set()
     for row in raw.get("shortages", []):
-        key = (row["date"], shift_ids[row["shift_code"]])
+        kind = row.get("kind")
+        codes = row["shift_code"].split("+")
         role = row.get("missing_role") or ""
         required, assigned, missing = (row["required_count"], row["assigned_count"], row["missing_count"])
-        demand = demands.get(key)
         if (
-            demand is None or (key, role) in seen
+            kind not in ("demand", "break_coverage")
+            or any(code not in shift_ids for code in codes)
             or any(type(count) is not int or count < 0 for count in (required, assigned, missing))
-            or required != (demand["skill_requirements"].get(role) if role else demand["minimum_staff"])
-            or not 0 < missing == required - assigned
+            or missing != max(0, required - assigned)
         ):
             raise ValueError("Invalid engine shortage")
-        seen.add((key, role))
-        shortage = dict(work_date=key[0], shift_id=key[1], required=required, assigned=assigned, missing=missing)
+        ids = [shift_ids[code] for code in codes]
+        rows = [demands.get((row["date"], sid)) for sid in ids]
+        if kind == "demand":
+            demand = rows[0]
+            valid = (
+                len(ids) == 1 and demand is not None
+                and required == demand["minimum_staff"]
+                and (missing > 0 or role) and role in ("", required_role(demand))
+            )
+        else:
+            valid = None not in rows and required == coverage and missing > 0 and not role
+        key = (kind, row["date"], tuple(ids))
+        if not valid or key in seen:
+            raise ValueError("Invalid engine shortage")
+        seen.add(key)
+        shortage = dict(kind=kind, work_date=row["date"], shift_id=ids[0], shift_ids=ids,
+                        required=required, assigned=assigned, missing=missing)
         if role:
             shortage["role"] = role
         shortages.append(shortage)
@@ -426,7 +490,7 @@ def from_engine_response(data, raw, echo):
     """엔진 응답 -> 웹 계산 결과(업무 ID). 기간 앞 이력(잠금 배정)은 결과에서 뺀다.
     배정은 (직원, 날짜) 순으로 정렬한다 (저장 후 다시 읽은 배정과 해시를 비교하기 때문).
     operation=calculate 는 대안 목록(proposals)으로, finalize 는 대안과 같은 선호 완화 목록을 함께 돌려준다."""
-    if not isinstance(raw, dict) or raw.get("mode") != data["mode"] or raw.get("demo_only") is not True:
+    if not isinstance(raw, dict) or raw.get("mode") != data["mode"]:
         raise ValueError("Unexpected engine mode")
     status = raw.get("status")
     assignments = raw["assignments"]
@@ -446,7 +510,6 @@ def from_engine_response(data, raw, echo):
     result = dict(
         {key: data[key] for key in echo},
         solver_run=True,
-        mock=False,
         solver_contract="engine",
         engine_diagnostics=engine_diagnostics(data, raw, shift_ids),
         status=status,

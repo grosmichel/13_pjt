@@ -8,15 +8,22 @@ night_work_period(야간 가산)는 급여 계산용이라 근무표 제약으�
 """
 
 
+from engine.rules.catalog import HARD_RULES, engine_field
+
+
 def law_to_rules(law):
-    """law: 법령 파라미터 dict. 반환: SolveRequest.rules 에 넣을 법령 근거 필드 dict (없는 값은 생략)."""
-    mapping = {
-        "max_daily_minutes": law.get("daily_work_limit"),
-        "max_weekly_minutes": law.get("weekly_work_limit"),
-        "weekly_rest_min_days": law.get("weekly_rest_min_days"),
-        "break_tiers": [
-            {"work_minutes": r["work_minutes"], "break_minutes": r["break_minutes"]}
-            for r in law.get("break_rules") or []
-        ] or None,
-    }
+    """law: 법령 파라미터 dict. 반환: SolveRequest.rules 에 넣을 법령 근거 필드 dict (없는 값은 생략).
+    법령 키와 엔진 필드의 대응은 rules/catalog.py 의 law_key 에서 정의한다."""
+    mapping = {}
+    for kind, spec in HARD_RULES.items():
+        key = spec.get("law_key")
+        if not key:
+            continue
+        if spec["engine"] == "break_tiers":
+            mapping["break_tiers"] = [
+                {"work_minutes": r["work_minutes"], "break_minutes": r["break_minutes"]}
+                for r in law.get(key) or []
+            ] or None
+        else:
+            mapping[engine_field(kind)[0]] = law.get(key)
     return {key: value for key, value in mapping.items() if value is not None}

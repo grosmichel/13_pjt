@@ -4,7 +4,7 @@ import http.client
 import json
 import re
 import xml.etree.ElementTree as ET
-from datetime import date, datetime
+from datetime import datetime
 from html.parser import HTMLParser
 from time import sleep
 from urllib.parse import urlencode, urlsplit

@@ -1,4 +1,4 @@
-"""GMS(OpenAI Responses API 프록시) 호출. 키는 엔진 서버 환경(backend/.env)의 GMS_API_KEY 만 쓴다."""
+"""GMS(OpenAI Responses API 프록시) 호출. 키는 엔진 서버 환경(프로젝트 최상단 .env)의 GMS_API_KEY 만 쓴다."""
 import json
 import os
 from pathlib import Path
@@ -6,6 +6,8 @@ from pathlib import Path
 import httpx
 from dotenv import load_dotenv
 
+# 프로젝트 최상단 .env 를 먼저 읽는다. 이전 위치(backend/.env)도 읽되 최상단 값이 우선한다.
+load_dotenv(Path(__file__).resolve().parents[3] / ".env")
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 DEFAULT_MODEL = "gpt-4.1"

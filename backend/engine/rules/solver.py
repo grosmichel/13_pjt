@@ -11,6 +11,7 @@ from datetime import date, timedelta
 
 from ortools.sat.python import cp_model
 
+from engine.rules.catalog import ENGINE_DEFAULTS
 from engine.rules.constraints import add_hard_constraints
 from engine.rules.diagnostics import (
     check_fixed_conflicts,
@@ -20,17 +21,8 @@ from engine.rules.diagnostics import (
 )
 from engine.rules.objectives import build_generate_objectives, target_of
 
-# 회사 정책 기본값(휴식·연속근무). 법령 근거 규칙(일/주 최대, 휴게)은 기본 미적용(None)이며
-# 승인 규칙이 요청 rules 로 들어올 때만 적용한다 (엔진에 법령 값을 하드코딩하지 않는다).
-DEFAULT_RULES = {
-    "min_rest_minutes": 11 * 60,
-    "max_consecutive_days": 6,
-    "max_daily_minutes": None,
-    "max_weekly_minutes": None,
-    "break_tiers": None,
-    "weekly_rest_min_days": None,
-    "break_coverage_min": None,
-}
+# 기본값은 rules/catalog.py 에서만 정의한다 (Django 독립 검증도 같은 값을 쓴다).
+DEFAULT_RULES = ENGINE_DEFAULTS
 DEFAULT_TIME_LIMIT_SECONDS = 60
 
 STATUS_NAMES = {
@@ -98,12 +90,18 @@ def validate_request(request):
         for code in av.get("preferred_shift_codes", []) + av.get("avoided_shift_codes", []):
             if code not in shift_codes:
                 errors.append(f"availability[{i}]: 없는 선호·회피 근무 코드 {code}")
+        for code in av.get("blocked_shift_codes", []):
+            if code not in shift_codes:
+                errors.append(f"availability[{i}]: 없는 배정 금지 근무 코드 {code}")
 
     for i, lv in enumerate(request.get("adjustable_leave", [])):
         if lv["emp_id"] not in emp_ids:
             errors.append(f"adjustable_leave[{i}]: 없는 직원 {lv['emp_id']}")
         if lv["date"] not in in_horizon:
             errors.append(f"adjustable_leave[{i}]: 기간 밖 날짜 {lv['date']}")
+        for code in lv.get("blocked_shift_codes", []):
+            if code not in shift_codes:
+                errors.append(f"adjustable_leave[{i}]: 없는 배정 금지 근무 코드 {code}")
 
     for i, ref in enumerate(request.get("baseline", [])):
         if ref["emp_id"] not in emp_ids:
@@ -180,7 +178,10 @@ def build_index(model, request):
         preferred = set(av.get("preferred_shift_codes", []))
         avoided = set(av.get("avoided_shift_codes", []))
         wants_off = av.get("prefer_off", False)
+        blocked = set(av.get("blocked_shift_codes", []))
         for code, shift in shifts.items():
+            if code in blocked:
+                continue
             if d + 1 < len(dates):
                 next_av = avail_by_emp_day.get((e, d + 1))
                 next_windows = next_av.get("windows", []) if next_av else []
@@ -304,12 +305,6 @@ def solve_lexicographic(model, idx, stages, time_limit_seconds):
 
 # ---------------------------------------------------------------- 응답 구성
 
-def is_demo_only(request):
-    law = request.get("law_version") or {}
-    rules = request.get("rules") or {}
-    return (not law.get("confirmed", False)) or (not rules.get("approved", False))
-
-
 def build_release_term(model, idx):
     """해제(=배정하지 않음)되는 비잠금 확정 배정 수. 잠금(is_locked) 배정은 하드 고정."""
     for key in idx["locked_keys"]:
@@ -389,7 +384,8 @@ def add_leave_availability(request):
             by_pair[pair]["windows"] = leave["windows"]
         else:
             by_pair[pair] = {"emp_id": pair[0], "date": pair[1], "windows": leave["windows"],
-                             "preferred_shift_codes": [], "avoided_shift_codes": [], "prefer_off": False}
+                             "preferred_shift_codes": [], "avoided_shift_codes": [], "prefer_off": False,
+                             "blocked_shift_codes": leave.get("blocked_shift_codes", [])}
             probe["availability"].append(by_pair[pair])
     return probe
 
@@ -461,7 +457,7 @@ def demand_conflicts(shortages):
     conflicts = []
     for s in shortages:
         parts = []
-        if s["missing_count"] and "+" in s["shift_code"]:
+        if s["kind"] == "break_coverage":
             parts.append(f"휴게 중에도 근무군 {s['required_count']}명 재실이 필요하지만 {s['assigned_count']}명만 가능"
                          f"({s['missing_count']}명 부족)")
         elif s["missing_count"]:
@@ -493,7 +489,6 @@ def build_response(request, idx, status, solver, elapsed_ms, conflicts=None, sug
     response = {
         "mode": request.get("mode", "GENERATE"),
         "status": status,
-        "demo_only": is_demo_only(request),
         "objective": None,
         "assignments": [],
         "shortages": [],
@@ -546,6 +541,7 @@ def build_response(request, idx, status, solver, elapsed_ms, conflicts=None, sug
                 "assigned_count": assigned,
                 "missing_count": missing,
                 "missing_role": role if role_missing else "",
+                "kind": "demand",
             })
     for (d, code), cnt in count_by_slot.items():
         if (d, code) not in idx["demand_by_slot"]:
@@ -563,6 +559,7 @@ def build_response(request, idx, status, solver, elapsed_ms, conflicts=None, sug
                 "assigned_count": present,
                 "missing_count": g["required"] - present,
                 "missing_role": "",
+                "kind": "break_coverage",
             })
 
     chosen_set = set(chosen)

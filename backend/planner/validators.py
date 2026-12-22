@@ -4,6 +4,8 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from engine.rules.catalog import STRICTEST, HARD_RULES, allowed_params, engine_field, fixed_mismatch, int_params
+
 SEOUL = ZoneInfo("Asia/Seoul")
 DAY = timedelta(days=1)
 
@@ -73,15 +75,6 @@ def work_intervals(shift, work_date):
     ]
 
 
-def _split(intervals):
-    # 월요일 0시와 날짜 경계에서 나누어 야간 근로분을 실제 일·주에 귀속한다.
-    for start, end in intervals:
-        while start < end:
-            stop = min(end, datetime.combine(start.date() + DAY, time.min, SEOUL))
-            yield start.date(), (stop - start) // timedelta(minutes=1)
-            start = stop
-
-
 def _instant(value):
     dt = value if isinstance(value, datetime) else datetime.fromisoformat(value)
     if dt.tzinfo is None:
@@ -103,31 +96,13 @@ def _index(rows, workplace):
     return result
 
 
-HARD_RULE_FIELDS = {
-    "ONE_SHIFT_PER_DAY": {"max"},
-    "DAILY_MAX": {"minutes"},
-    "WEEKLY_MAX": {"minutes", "week_start"},
-    "CONTRACT_WEEKLY_MAX": set(),
-    "BREAK_COVERAGE": {"minimum_present_by_family", "shift_families"},
-    "BREAK_MIN": {"at_240_minutes", "at_480_minutes", "waiver_supported"},
-    "WEEKLY_REST": {"min_days_off", "paid_rest_weekday_by_employee"},
-    "APPROVED_LEAVE": set(),
-    "MIN_STAFF": set(),
-    "SKILL_REQUIREMENT": set(),
-    "MIN_REST": {"minutes"},
-    "MAX_CONSECUTIVE_DAYS": {"days"},
-}
+# 규칙 종류와 매개변수는 engine/rules/catalog.py 에서만 정의한다.
+HARD_RULE_FIELDS = {kind: allowed_params(kind) for kind in HARD_RULES}
 
 
 def _rules(payload, first, last, report):
-    demo = payload.get("demo_only") is True
     laws = _index(payload.get("law_versions", []), payload["workplace_id"])
     policies = _index(payload.get("company_policies", []), payload["workplace_id"])
-    if not demo:
-        if payload.get("history_complete") is not True:
-            report("HISTORY_INCOMPLETE")
-        if not laws or payload.get("law_verified") is not True:
-            report("LAW_REVIEW_REQUIRED")
     if payload.get("historical_work_minutes"):
         # 일별 합계만으로는 시간 충돌과 휴식 간격을 확인할 수 없다.
         report("HISTORY_INTERVALS_REQUIRED")
@@ -138,21 +113,13 @@ def _rules(payload, first, last, report):
         if not isinstance(rule["parameters"], dict):
             raise ValueError("규칙 형식 오류")
         args = rule["parameters"].copy()
-        if args.pop("demo_only", False) is not False and not demo:
-            report("DEMO_RULE", rule=name)
-        if rule.get("company_policy_id") is not None and (
-            "company_policies" in payload or not demo
-        ):
+        if rule.get("company_policy_id") is not None and "company_policies" in payload:
             policy = policies.get(rule["company_policy_id"])
             if not policy or _day(policy["effective_date"]) > first:
                 report("POLICY_REVIEW_REQUIRED", rule=name)
         if rule.get("workplace_id", payload["workplace_id"]) != payload["workplace_id"]:
             report("WORKPLACE_MISMATCH")
-        if rule.get("status") != "approved" and not (
-            demo and rule.get("status") == "demo_only"
-        ):
-            report("UNAPPROVED_RULE", rule=name)
-        if not demo and not rule.get("approved_by_id"):
+        if rule.get("status") != "approved":
             report("UNAPPROVED_RULE", rule=name)
         if rule.get("law_version_id") is not None:
             law = laws.get(rule["law_version_id"])
@@ -177,39 +144,28 @@ def _rules(payload, first, last, report):
             rule["priority"] != "hard"
             or name not in permitted
             or set(args) - permitted[name]
-            or args.get("week_start", "MON") != "MON"
-            or args.get("max", 1) != 1
-            or args.get("waiver_supported", False) is not False
+            or fixed_mismatch(name, args)
             or rule.get("relaxable", False) is not False
         ):
             report("UNSUPPORTED_HARD_RULE", rule=name)
             continue
-        if name in {"DAILY_MAX", "WEEKLY_MAX", "MIN_REST"}:
-            _number(args["minutes"])
-        if name == "MAX_CONSECUTIVE_DAYS":
-            _number(args["days"], 1)
+        for key, minimum, maximum in int_params(name):
+            value = _number(args[key], minimum)
+            if maximum is not None and value > maximum:
+                raise ValueError("규칙 값 범위 오류")
         if name == "BREAK_COVERAGE":
-            _number(args["minimum_present_by_family"])
             if any(
                 payload.get("shift_families", {}).get(sid) != family
                 for sid, family in args.get("shift_families", {}).items()
             ):
                 report("INCONSISTENT_SHIFT_FAMILY")
-        if name == "BREAK_MIN":
-            _number(args["at_240_minutes"])
-            _number(args["at_480_minutes"])
         if name == "WEEKLY_REST":
-            if _number(args["min_days_off"]) > 7 or any(
+            if any(
                 _number(v) > 6
                 for v in args.get("paid_rest_weekday_by_employee", {}).values()
             ):
                 raise ValueError("휴무 기준 오류")
         hard[name].append(args)
-    if (
-        not demo
-        and not {"DAILY_MAX", "WEEKLY_MAX", "WEEKLY_REST", "BREAK_MIN"} <= hard.keys()
-    ):
-        report("RULE_REVIEW_REQUIRED")
     return hard
 
 
@@ -318,9 +274,16 @@ def _hours(payload, employees, daily, spans, rules, report, metrics):
             report("INVALID_CONTRACT", employee_id=eid)
         contracts[eid].append((start, end, _number(row["weekly_minutes"])))
     ratios = defaultdict(list)
-    daily_max = min((r["minutes"] for r in rules["DAILY_MAX"]), default=1440)
-    weekly_max = min((r["minutes"] for r in rules["WEEKLY_MAX"]), default=10080)
-    min_rest = max((r["minutes"] for r in rules["MIN_REST"]), default=0)
+    # 독립 검증은 사업장 규칙만 확인한다. 같은 규칙이 여럿이면 catalog.STRICTEST 로 가장 엄격한 값을 쓴다.
+    # 엔진 기본값(catalog.ENGINE_DEFAULTS: 휴식 660분, 연속 6일)은 여기서 적용하지 않는다.
+    def strictest(kind, unlimited):
+        field, parameter, bound = engine_field(kind)
+        return STRICTEST[bound]((r[parameter] for r in rules[kind]), default=unlimited)
+
+    daily_max = strictest("DAILY_MAX", 1440)
+    weekly_max = strictest("WEEKLY_MAX", 10080)
+    min_rest = strictest("MIN_REST", 0)
+    max_streak = strictest("MAX_CONSECUTIVE_DAYS", None)
     weeks = sorted({_week(d) for values in daily.values() for d in values})
     start_week, end_week = _week(_day(payload["start_date"])), _week(
         _day(payload["end_date"])
@@ -345,7 +308,7 @@ def _hours(payload, employees, daily, spans, rules, report, metrics):
             worked_days[week] += 1
             streak = streak + 1 if previous and day - previous == DAY else 1
             previous = day
-            if any(streak > r["days"] for r in rules["MAX_CONSECUTIVE_DAYS"]):
+            if max_streak is not None and streak > max_streak:
                 report(
                     "MAX_CONSECUTIVE_DAYS", employee_id=eid, work_date=day.isoformat()
                 )
@@ -403,8 +366,9 @@ def _requests(payload, chosen, spans, daily, employees, shifts, report, metrics)
             continue
         actual = chosen.get((eid, day))
         if kind in ("unavailable_day", "unavailable_shift"):
+            midnight = datetime.combine(day, time.min, SEOUL)
             if (
-                day in daily[eid]
+                any(a < midnight + DAY and b > midnight for a, b in spans[eid])
                 if kind == "unavailable_day"
                 else actual == _number(sid, 1)
             ):
@@ -491,10 +455,11 @@ def _validate(payload, assignments, report, metrics):
             shift = shifts[sid]
             intervals = work_intervals(shift, day)
             spans[eid].append((intervals[0][0], intervals[-1][1]))
-            for work_day, minutes in _split(intervals):
-                daily[eid][work_day] += minutes
-                if not history:
-                    current[eid][work_day] += minutes
+            # 자정을 넘는 근무는 엔진과 같이 시작일의 근로로 본다 (1일·주 한도, 연속 근무, 주휴, 휴무 요청).
+            # 휴식·휴가·종일 불가 겹침은 spans 의 실제 시각으로 확인한다.
+            daily[eid][day] += shift_minutes(shift)
+            if not history:
+                current[eid][day] += shift_minutes(shift)
             if not history:
                 chosen[eid, day] = sid
                 counts[day, sid].add(eid)
@@ -517,6 +482,62 @@ def _validate(payload, assignments, report, metrics):
     metrics["daily_minutes"] = {
         str(e): {d.isoformat(): m for d, m in current[e].items()} for e in employees
     }
+
+
+VIOLATION_LABELS = {
+    "APPROVED_LEAVE": "승인된 휴가와 겹치는 배정",
+    "BREAK_COVERAGE": "휴게 중 근무군 최소 인원 미달",
+    "BREAK_MIN": "교대 휴게시간이 최소 휴게 미달",
+    "CONSENT_MISMATCH": "동의받은 변경과 다른 배정",
+    "CONTRACT_WEEKLY_MAX": "계약 주 소정근로 초과",
+    "DAILY_MAX": "1일 최대 실근로 초과",
+    "FIXED_ASSIGNMENT": "고정 배정이 빠짐",
+    "FIXED_PREFERENCE": "조율할 수 없는 근무 요청 위반",
+    "HISTORY_INTERVALS_REQUIRED": "이전 근무 이력 확인 필요",
+    "HISTORY_OVERLAP": "이전 근무 이력이 기간과 겹침",
+    "INCONSISTENT_SHIFT_FAMILY": "근무군 안의 교대 시각이 다름",
+    "INVALID_AVAILABILITY": "근무 불가 요청 형식 오류",
+    "INVALID_CONTRACT": "계약 기간 오류",
+    "INVALID_DEMAND": "인력 수요 오류",
+    "INVALID_EMPLOYEE": "근무할 수 없는 직원에게 배정",
+    "INVALID_PREFERENCE": "근무 요청 형식 오류",
+    "INVALID_SHIFT": "없는 교대에 배정",
+    "INVALID_STRUCTURE": "계산 결과 형식 오류",
+    "LAW_REVIEW_REQUIRED": "법령 규칙 확인 필요",
+    "LAW_VERSION_CHANGED": "법령 버전 변경",
+    "MANDATORY_RULE_DOWNGRADED": "필수 규칙이 완화됨",
+    "MAX_CONSECUTIVE_DAYS": "최대 연속 근무일 초과",
+    "MIN_REST": "근무 간 최소 휴식 미달",
+    "MIN_STAFF": "최소 인원 미달",
+    "MISSING_INPUT": "직원 또는 교대 정보 없음",
+    "NO_CONTRACT": "유효한 계약 없음",
+    "NO_DEMAND": "인력 수요 없음",
+    "ONE_SHIFT_PER_DAY": "하루 두 번 이상 배정",
+    "OUT_OF_RANGE": "기간 밖 배정",
+    "OVERLAP": "근무 시간 겹침",
+    "PAID_REST": "유급휴일 근무",
+    "POLICY_REVIEW_REQUIRED": "회사 규정 확인 필요",
+    "SHIFT_FAMILY_REQUIRED": "교대 근무군 미지정",
+    "SKILL_POLICY_REQUIRED": "자격 계산 방식 미지정",
+    "SKILL_REQUIREMENT": "필수 자격자 없음",
+    "UNAPPROVED_RULE": "승인되지 않은 규칙",
+    "UNAVAILABLE": "근무 불가 요청 위반",
+    "UNREQUESTED_SHIFT": "수요가 없는 교대에 배정",
+    "UNSUPPORTED_HARD_RULE": "지원하지 않는 규칙",
+    "WEEKLY_MAX": "주 최대 실근로 초과",
+    "WEEKLY_REST": "주 최소 휴무일 미달",
+    "WORKPLACE_MISMATCH": "다른 사업장 자료",
+}
+
+
+def describe_violation(violation):
+    """화면 안내용 한국어 문장. 직원·날짜·주가 있으면 함께 적는다."""
+    where = [
+        f"직원 #{violation['employee_id']}" if "employee_id" in violation else "",
+        violation.get("work_date") or (f"{violation['week']} 주" if "week" in violation else ""),
+    ]
+    label = VIOLATION_LABELS.get(violation["code"], "근무 규칙 위반")
+    return label + (f"({', '.join(w for w in where if w)})" if any(where) else "")
 
 
 def validate_schedule(payload, assignments):

@@ -48,7 +48,6 @@ class Command(BaseCommand):
             )
 
     def handle(self, *args, **options):
-        require(settings.APP_MODE == "demo", "실험 모드 전용 명령입니다.")
         try:
             tables, fixture, metadata = read_archive(options["archive"], options["sql"])
             self.stdout.write("SHA256 " + ZIP_HASH)

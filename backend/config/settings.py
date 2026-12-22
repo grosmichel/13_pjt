@@ -26,15 +26,15 @@ from dotenv import load_dotenv
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management.utils import get_random_secret_key
 
+# 환경 변수는 프로젝트 최상단 .env 에 둔다. 이전 위치(backend/.env)도 읽되 최상단 값이 우선한다.
+load_dotenv(BASE_DIR.parent / ".env")
 load_dotenv(BASE_DIR / ".env")
 env = os.environ.get
-APP_MODE = env("APP_MODE", "demo")
-if APP_MODE not in ("demo", "production"):
-    raise ImproperlyConfigured("APP_MODE")
-PRODUCTION = APP_MODE == "production"
+# HTTPS 로 배포할 때 1: 보안 쿠키, HTTPS 리디렉션, HSTS 를 켠다.
+HTTPS = env("DJANGO_HTTPS") == "1"
 
 
-def demo_secret_key():
+def local_secret_key():
     path = BASE_DIR / ".local-secret.key"
     if not path.is_file():
         # 완전히 기록된 파일만 배치하고 먼저 실행된 프로세스의 키를 보존한다.
@@ -50,23 +50,23 @@ def demo_secret_key():
     return path.read_text(encoding="ascii").strip()
 
 
-SECRET_KEY = env("DJANGO_SECRET_KEY") or ("" if PRODUCTION else demo_secret_key())
-if PRODUCTION and len(SECRET_KEY) < 50:
-    raise ImproperlyConfigured("운영용 DJANGO_SECRET_KEY를 설정하세요.")
-DEBUG = not PRODUCTION and env("DJANGO_DEBUG") == "1"
+SECRET_KEY = env("DJANGO_SECRET_KEY") or local_secret_key()
+if HTTPS and len(SECRET_KEY) < 50:
+    raise ImproperlyConfigured("배포용 DJANGO_SECRET_KEY를 설정하세요.")
+DEBUG = env("DJANGO_DEBUG") == "1"
 ALLOWED_HOSTS = env("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
-CSRF_TRUSTED_ORIGINS = (
-    [] if PRODUCTION else ["http://localhost:5173", "http://127.0.0.1:5173"]
-)
-if not PRODUCTION and env("DJANGO_DEV_ORIGIN"):
-    CSRF_TRUSTED_ORIGINS.append(env("DJANGO_DEV_ORIGIN"))
-SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = PRODUCTION
-SECURE_SSL_REDIRECT = PRODUCTION
-if PRODUCTION and env("DJANGO_TRUST_HTTPS_PROXY") == "1":
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in env("CSRF_TRUSTED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
+    if origin.strip()
+]
+SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = HTTPS
+SECURE_SSL_REDIRECT = HTTPS
+if HTTPS and env("DJANGO_TRUST_HTTPS_PROXY") == "1":
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
-SECURE_HSTS_SECONDS = int(env("DJANGO_HSTS_SECONDS", "3600")) if PRODUCTION else 0
+SECURE_HSTS_SECONDS = int(env("DJANGO_HSTS_SECONDS", "3600")) if HTTPS else 0
 SESSION_COOKIE_HTTPONLY = True
-PUBLIC_APP_URL = env("PUBLIC_APP_URL", "http://127.0.0.1:5173" if not PRODUCTION else "").rstrip("/")
+PUBLIC_APP_URL = env("PUBLIC_APP_URL", "http://127.0.0.1:5173").rstrip("/")
 EMAIL_HOST = env("EMAIL_HOST", "")
 EMAIL_PORT = int(env("EMAIL_PORT", "587"))
 EMAIL_HOST_USER = env("EMAIL_HOST_USER", "")
@@ -76,9 +76,6 @@ EMAIL_TIMEOUT = 10
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", "")
 CSRF_FAILURE_VIEW = "planner.common.csrf_failure"
 AI_SERVER_URL = env("AI_SERVER_URL", "http://127.0.0.1:8001").rstrip("/")
-AI_INTERNAL_TOKEN = env("AI_INTERNAL_TOKEN", "")
-AI_MOCK = not PRODUCTION and env("AI_MOCK", "1") == "1"
-AI_CONTRACT = env("AI_CONTRACT", "draft")
 LAW_API_OC = env("LAW_API_OC", "")
 GMS_API_KEY = env("GMS_API_KEY", "")
 GMS_BASE_URL = env("GMS_BASE_URL", "")
@@ -86,8 +83,6 @@ LAW_LLM_MODEL = env("LAW_LLM_MODEL", "")
 LAW_SYNC_INTERVAL_HOURS = int(env("LAW_SYNC_INTERVAL_HOURS", "24"))
 if LAW_SYNC_INTERVAL_HOURS < 1:
     raise ImproperlyConfigured("LAW_SYNC_INTERVAL_HOURS")
-if AI_CONTRACT not in ("draft", "engine"):
-    raise ImproperlyConfigured("AI_CONTRACT")
 INSTALLED_APPS = [
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -158,6 +153,4 @@ REST_FRAMEWORK = {
 }
 
 # 공개 정적 파일 경로와 분리한다. 여러 서버를 쓰면 동일한 비공개 볼륨을 지정한다.
-WORKSPACE_DIR = (
-    Path(env("WORKSPACE_DIR") or BASE_DIR.parent / "data" / "workspaces") / APP_MODE
-)
+WORKSPACE_DIR = Path(env("WORKSPACE_DIR") or BASE_DIR.parent / "data" / "workspaces")

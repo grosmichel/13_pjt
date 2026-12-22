@@ -2,7 +2,6 @@
 
 from datetime import date, timedelta
 
-from django.conf import settings
 from django.db import transaction
 from django.db.models import F, OuterRef, Subquery
 from django.shortcuts import get_object_or_404
@@ -156,7 +155,7 @@ def impact(leave, minutes, affected):
     basis = "confirmed" if affected else "missing"
     for row in affected:
         if row.version.status != "confirmed":
-            basis = "demo"
+            basis = "synthetic"
         demand = StaffingDemand.objects.filter(
             workplace_id=leave.employee.workplace_id,
             work_date=row.work_date,
@@ -334,11 +333,6 @@ def replay(request, wid, key):
 
 def simulate_pending(leave, key):
     """승인으로 기록하지 않고 두 가정의 배정 가능성만 계산한다."""
-    if settings.AI_MOCK:
-        return {
-            "status": "NOT_RUN",
-            "reason": "모의 환경에서는 대체 배정을 계산하지 않습니다.",
-        }
     from .solver import checked, verify_analysis_draft
     from .solver_payload import SUCCESS, assignment_rows, digest, payload, solve
 
@@ -372,7 +366,6 @@ def simulate_pending(leave, key):
                 status="draft",
                 solver_status__in=SUCCESS,
                 input_snapshot__revision=key["expected_revision"],
-                metrics__mock=False,
                 metrics__solver_run=True,
             )
             .order_by("-id")

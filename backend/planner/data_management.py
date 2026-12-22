@@ -101,7 +101,6 @@ def inventory(request, wid):
         shift__workplace=site,
         work_date=today,
     )
-    operational = assignments.filter(version__metrics__demo_only=False)
     return Response({
         "revision": site.revision,
         "employees": employees.count(),
@@ -112,10 +111,7 @@ def inventory(request, wid):
         "target_by_shift": dict(demands.values("shift_id").annotate(
             total=Sum("target_staff"),
         ).values_list("shift_id", "total")),
-        "assigned_today_by_shift": dict(operational.values("shift__code").annotate(
-            total=Count("employee_id", distinct=True),
-        ).values_list("shift__code", "total")),
-        "demo_assigned_today_by_shift": dict(assignments.exclude(pk__in=operational.values("pk")).values("shift__code").annotate(
+        "assigned_today_by_shift": dict(assignments.values("shift__code").annotate(
             total=Count("employee_id", distinct=True),
         ).values_list("shift__code", "total")),
         "schedules": schedules.count(),
@@ -158,7 +154,7 @@ def export_data(request, wid, kind):
         ),
         "schedules": (
             m.ShiftAssignment.objects.filter(version__schedule__workplace=site, employee__workplace=site, shift__workplace=site),
-            ("version__schedule_id", "version__version_number", "version__status", "version__solver_status", "employee__employee_code", "work_date", "shift__code", "version__metrics__demo_only"),
+            ("version__schedule_id", "version__version_number", "version__status", "version__solver_status", "employee__employee_code", "work_date", "shift__code"),
         ),
         "leaves": (
             m.LeaveRequest.objects.filter(employee__workplace=site),
@@ -175,9 +171,6 @@ def export_data(request, wid, kind):
     rows = list(queryset.order_by("pk").values_list(*columns)[:MAX_EXPORT_ROWS + 1])
     if len(rows) > MAX_EXPORT_ROWS:
         raise ValidationError(f"CSV 한 파일에 최대 {MAX_EXPORT_ROWS:,}행을 내보낼 수 있습니다.")
-    if kind == "schedules":
-        columns = (*columns[:-1], "demo_only")
-        rows = [(*row[:-1], row[-1] not in (False, "false")) for row in rows]
     return csv_response(kind, columns, rows)
 
 
