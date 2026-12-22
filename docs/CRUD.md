@@ -12,11 +12,17 @@
 | `shifts/` | code, start_time, end_time, break_minutes, break_start, cross_midnight | 소속원 조회. 관리자는 참조되지 않은 교대만 PATCH 및 DELETE할 수 있다. 실근로분 working_minutes를 반환한다. |
 | `demands/` | shift_id, work_date, minimum_staff, target_staff, skill_requirements | 관리자만. PATCH, DELETE. work_date, shift_id 필터를 제공한다. |
 | `preferences/` | employee_id, shift_id, work_date, request_type, weight, relaxable | 관리자 전체, 직원 본인만. PATCH, DELETE. 직원은 employee_id를 생략한다. work_date, shift_id, employee_id 필터를 제공한다. |
-| `company-policies/` | title, content, effective_date | 소속원 조회. 관리자가 같은 제목으로 POST하면 새 version을 부여한다. |
+| `company-policies/` | title, content, effective_date | 소속원 조회. 같은 제목으로 POST하면 새 버전을 만든다. 관리자는 참조·계산 이력이 없는 버전을 수정하거나 삭제할 수 있다. `include_ended=true`로 종료된 버전도 조회한다. |
 | `rules/` | rule_type, parameters, priority, relaxable, law_version_id, company_policy_id | 소속원 조회. 관리자만 등록하고 승인한다. 직원에게 개인별 휴무일 매핑과 승인자 계정 번호를 공개하지 않는다. |
 | `schedules/` | start_date, end_date | 관리자만. draft로 생성한다. 기존 기간과 겹치면 기존 표에서 별도 버전을 생성한다. |
 
 ## 초기 등록 순서
+
+근무표 상세의 **기간·버전 삭제**는 초안 기간과 계산 버전을 한 요청으로 목록에서 숨긴다. 계산 및 배정 기록은 보관되며 같은 기간을 다시 등록할 수 있다. 확정 이력, 시연 원본 또는 조율·휴가 검토가 참조하는 기록이 포함되어 있으면 기간 전체를 보존한다.
+
+반복 근무 가능 시간은 `availability/`에서 등록한다. `weekday`는 월요일 0부터 일요일 6이다. `start_time`, `end_time`, `effective_from`과 선택 항목 `effective_to`를 사용한다. 직원은 본인 항목만 관리하고, 관리자는 같은 사업장 직원의 항목을 관리한다. `00:00~00:00`은 24시간을 뜻한다. 외부 엔진은 등록된 반복 요일과 날짜별 불가 요청을 함께 반영한다.
+
+규정 종료는 `company-policies/{id}/end/`에 `expected_revision`과 `end_date`를 POST한다. 종료일은 마지막 적용일이다. 승인된 법령 연결 규칙에 쓰이는 규정은 종료할 수 없다. `rules/{id}/`에서 검토 대기 규칙을 PATCH 또는 DELETE할 수 있다.
 
 1. 직원이 계정을 만든 뒤 사용자 번호를 관리자에게 전달한다. 관리자가 `memberships/`에 `role`을 employee 또는 manager로 지정해 추가한다. 계정 번호와 소속 번호는 다르다.
 2. `employees/`에 동일 사업장 소속 번호를 연결한다. 최초 미연결 상태는 null로 두고, 연결 후 다른 계정에 이력을 넘길 수 없다. 자격은 `["general","qualified"]`처럼 중복 없는 문자열 배열로 저장한다. 직원 비활성화는 배정 대상을 바꾼다. 사업장 접근 자체를 중지하려면 해당 소속도 비활성화한다.

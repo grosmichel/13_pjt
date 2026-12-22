@@ -38,7 +38,12 @@ def columns(model):
             for f in fields
             if f.column in ("id", "username", "email", "password", "is_active")
         ]
-    return {f.column: f for f in fields}
+    # 원본 SQL의 열만 비교한다. 이후 추가한 필드는 Django 마이그레이션으로 관리한다.
+    extensions = {"post": {"workplace_id", "category"}, "company_policy": {"end_date"}}
+    return {
+        f.column: f for f in fields
+        if f.column not in extensions.get(model._meta.db_table, ())
+    }
 
 
 def check_expression(condition):
@@ -63,15 +68,12 @@ def check_expression(condition):
     return Q(**{left + suffix: int(right) if right.isdigit() else F(right)})
 
 
-# ERD(06_ERD.sql) 이후 팀 합의로 추가한 테이블. v4 원본에는 없으므로 ERD 대조에서 뺀다.
-ADDED_TABLES = {"availability_pattern"}
-
-
 def verify_schema(sql):
     require(hashlib.sha256(sql).hexdigest() == SQL_HASH, "06_ERD.sql 해시 불일치")
     tables = {
-        m._meta.db_table: m for m in apps.get_app_config("planner").get_models()
-        if m._meta.db_table not in ADDED_TABLES
+        m._meta.db_table: m
+        for m in apps.get_app_config("planner").get_models()
+        if m._meta.db_table != "availability_pattern"
     }
     parts = re.findall(r"CREATE TABLE (\w+) \(\n(.*?)\n\) COMMENT=", sql.decode(), re.S)
     require(
@@ -147,7 +149,8 @@ def verify_schema(sql):
                     tuple(model._meta.get_field(k).column for k in constraint.fields)
                 )
             elif isinstance(constraint, models.CheckConstraint):
-                checks.append(constraint.condition)
+                if not (table == "company_policy" and constraint.name == "ck_company_policy_dates"):
+                    checks.append(constraint.condition)
         require(
             unique
             == {tuple(s.split(",")) for s in re.findall(r"UNIQUE \((.*?)\)", body)},

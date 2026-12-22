@@ -34,7 +34,7 @@ def loopback_engine(url):
         return False
 
 
-def engine_rules(rules):
+def engine_rule_inputs(rules):
     """반환: (엔진 rules, 직원 ID 문자열별 지정 휴무 요일)"""
     result = {"approved": False}
     rest_weekdays = {}
@@ -121,6 +121,7 @@ def available_windows(employees, days, unavailable, approved_leave, shifts, patt
     """날짜별 근무 가능 시간대. 근무 가능 패턴에서 시작해, 종일 불가는 그날을 빼고
     승인 휴가와 특정 교대 불가는 그 시간만큼 잘라 낸다."""
     base = pattern_windows(patterns, days)
+    configured_employees = {pattern["employee_id"] for pattern in patterns}
     blocked = {(row["employee_id"], row["work_date"]) for row in unavailable if row["request_type"] == "unavailable_day"}
     cuts = {}
     for row in approved_leave:
@@ -141,7 +142,8 @@ def available_windows(employees, days, unavailable, approved_leave, shifts, patt
             emp_id = int(employee["emp_id"])
             if (emp_id, date_key) in blocked:
                 continue
-            windows = list(base.get((emp_id, day), []))
+            default = [] if emp_id in configured_employees else [(0, 1440)]
+            windows = list(base.get((emp_id, day), default))
             for left, right in cuts.get(emp_id, []):
                 start = floor((left - midnight).total_seconds() / 60)
                 end = ceil((right - midnight).total_seconds() / 60)
@@ -205,7 +207,7 @@ def to_engine_request(data):
     기간 뒤의 확정 배정은 넣지 않고 Django 독립 검증이 경계를 확인한다."""
     if data["mode"] not in ("GENERATE", "REPAIR", "LEAVE_CHECK"):
         raise Conflict("지원하지 않는 계산 방식입니다.")
-    rules, rest_weekdays = engine_rules(data["verified_rules"])
+    rules, rest_weekdays = engine_rule_inputs(data["verified_rules"])
     first, last = data["start_date"], data["end_date"]
     start = date.fromisoformat(first)
     span = (date.fromisoformat(last) - start).days + 1
@@ -346,7 +348,7 @@ SOLVED = ("OPTIMAL", "FEASIBLE")
 
 def proposals_from(data, result):
     """조율 대안 계산(operation=calculate): 재계산 해 또는 휴가 조정 해결안을 대안 하나로 만든다.
-    대안을 만들 수 없으면 이유를 conflicts 에 담아 INFEASIBLE 로 돌려준다."""
+    대안이 없으면 원래 계산 상태와 업무상 결과를 함께 반환한다."""
     suggestion = result["suggestion"] or {}
     unchanged = result["assignments"] == sorted(data["baseline"], key=lambda r: (r["employee_id"], r["work_date"]))
     leave_rows = [r for r in suggestion.get("leave_adjustments", []) if r["leave_request_ids"]]
@@ -364,14 +366,60 @@ def proposals_from(data, result):
                         "동의한 직원의 휴가는 취소되고 연차가 복구되며, 해당 날짜에 근무합니다.",
         )
         return dict(status=suggestion["status"], proposals=[option], assignments=[], conflicts=[])
-    if result["status"] in SOLVED:
+    status = result["status"]
+    if status in SOLVED:
         reason = ("현재 확정표를 바꿀 필요가 없습니다." if unchanged
                   else "현재 조건으로는 근무표를 바로 만들 수 있습니다. 근무표 화면에서 새로 생성하세요.")
+        outcome = "unchanged" if unchanged else "regenerate"
+    elif status == "UNKNOWN":
+        reason = "제한 시간 내에 가능한 대안을 판정하지 못했습니다."
+        outcome = "undetermined"
     elif suggestion.get("remaining_shortages"):
         reason = "조정할 수 있는 승인 휴가로도 최소 인원을 채울 수 없습니다. 인원 충원이나 수요 조정이 필요합니다."
+        outcome = "infeasible"
     else:
-        reason = "조정할 수 있는 휴가가 없어 대안을 만들 수 없습니다."
-    return dict(status="INFEASIBLE", proposals=[], assignments=[], conflicts=result["conflicts"] + [reason])
+        reason = "현재 조건을 충족하는 대안을 만들 수 없습니다."
+        outcome = "infeasible"
+    return dict(
+        status=status, proposals=[], assignments=[],
+        calculation={"outcome": outcome, "message": reason, "reasons": result["conflicts"]},
+    )
+
+
+def engine_rules(rules):
+    return engine_rule_inputs(rules)[0]
+
+
+def engine_diagnostics(data, raw, shift_ids):
+    demands = {(row["work_date"], row["shift_id"]): row for row in data["demands"]}
+    shortages = []
+    seen = set()
+    for row in raw.get("shortages", []):
+        key = (row["date"], shift_ids[row["shift_code"]])
+        role = row.get("missing_role") or ""
+        required, assigned, missing = (row["required_count"], row["assigned_count"], row["missing_count"])
+        demand = demands.get(key)
+        if (
+            demand is None or (key, role) in seen
+            or any(type(count) is not int or count < 0 for count in (required, assigned, missing))
+            or required != (demand["skill_requirements"].get(role) if role else demand["minimum_staff"])
+            or not 0 < missing == required - assigned
+        ):
+            raise ValueError("Invalid engine shortage")
+        seen.add((key, role))
+        shortage = dict(work_date=key[0], shift_id=key[1], required=required, assigned=assigned, missing=missing)
+        if role:
+            shortage["role"] = role
+        shortages.append(shortage)
+    diagnostics = {"shortages": shortages}
+    if suggestion := raw.get("suggestion"):
+        if raw["status"] != "INFEASIBLE" or suggestion["status"] not in SOLVED:
+            raise ValueError("Invalid engine suggestion")
+        diagnostics["suggestion_counts"] = {
+            key: len(suggestion.get(key, []))
+            for key in ("released_assignments", "extra_assignments", "shift_adjustments")
+        }
+    return diagnostics
 
 
 def from_engine_response(data, raw, echo):
@@ -398,7 +446,9 @@ def from_engine_response(data, raw, echo):
     result = dict(
         {key: data[key] for key in echo},
         solver_run=True,
+        mock=False,
         solver_contract="engine",
+        engine_diagnostics=engine_diagnostics(data, raw, shift_ids),
         status=status,
         assignments=sorted(
             (

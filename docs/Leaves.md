@@ -35,7 +35,7 @@
 
 교대별 부족 추정은 해당 교대 배정에서 신청자와 해당 시간에 승인된 휴가자를 제외한 인원을 최소 인원과 비교한다. 동시 신청 시나리오는 추가로 같은 시간과 겹치는 대기자를 제외한다. 부족량은 영향받은 교대별 부족의 합이다. 수요가 없으면 최소 인원은 null이고 합산에서 제외한다. 중간에 일부만 겹치는 휴가도 한 명으로 제외하는 보수적인 추정이다. 자격별 부족과 대체 배치 가능 여부는 이 단순 추정으로 판단할 수 없다. 자동 반려하지 않는다.
 
-대체 편성 분석은 단일 기준표에서 두 번의 LEAVE_CHECK를 호출한다. 기준표가 없으면 NOT_RUN과 이유를 표시한다. `operation=generate`, `event.type=leave_review`, `event.parameters.scenario=individual|combined`와 `pending_ids`를 전달한다. 진단용 입력에서만 대기 건을 승인 휴가 목록에 포함한다. 신청 사유와 성명은 보내지 않는다. 응답이 FEASIBLE/OPTIMAL이면 독립 검증을 거친 지표만 저장한다. 호출 중 잠금은 잡지 않으며 저장 직전 revision과 권한을 다시 확인한다. 서버 계약, 대규모 연속 호출 시간, 실제 진단 결과는 팀장 통합 후 확인해야 한다.
+`AI_MOCK=1`에서는 대체 편성 엔진 상태를 NOT_RUN으로 표시한다. 실서버용 초안은 단일 기준표에서 두 번의 LEAVE_CHECK를 호출한다. `operation=generate`, `event.type=leave_review`, `event.parameters.scenario=individual|combined`와 `pending_ids`를 전달한다. 진단용 입력에서만 대기 건을 승인 휴가 목록에 포함한다. 신청 사유와 성명은 보내지 않는다. 응답이 FEASIBLE/OPTIMAL이면 독립 검증을 거친 지표만 저장한다. 호출 중 잠금은 잡지 않으며 저장 직전 revision과 권한을 다시 확인한다. 서버 계약, 대규모 연속 호출 시간, 실제 진단 결과는 팀장 통합 후 확인해야 한다.
 
 ## 검증
 

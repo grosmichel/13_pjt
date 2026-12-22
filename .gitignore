@@ -12,6 +12,8 @@ __pycache__/
 node_modules/
 dist/
 /data/
+/backend/fixtures/
+/backend/planner/fixtures/workspace.json
 /backend/media/
 /backend/staticfiles/
 *.zip

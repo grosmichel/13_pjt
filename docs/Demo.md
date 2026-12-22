@@ -13,6 +13,8 @@
 
 시연 전 README의 초기화 순서로 독립 실험 DB를 준비한다. 테스트 계정은 실험 환경에서만 사용한다. 장애 시 아래 순서로 진행하고 녹화·캡처와 실시간 시연을 구분한다.
 
+실제 로컬 FastAPI의 생성 화면은 합성 사업장에서 `OPTIMAL` 배정 두 건을 만든 결과다. 조율과 휴가 영향 이후 화면은 테스트 대역으로 확인한다. 법령은 현행 원문과 GMS 근거를 보여줄 수 있으며 운영 규칙 적용은 기간 검증과 승인이 필요하다. [실제 엔진 화면](evidence/final-quality/engine/actual-engine-draft.png) · [제출 검증](Verification.md#공식-평가-기준-제출-검증)
+
 ## 역할별 시작 화면
 
 [관리자 업무 현황](evidence/00-dashboard.png) · [직원 모바일 현황](evidence/08-staff.png) · [직원 사전 신청 입력](evidence/07-apply.png) · [커뮤니티 댓글](evidence/06-community.png)

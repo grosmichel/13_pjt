@@ -173,6 +173,9 @@ function review(item, action) {
           기존 기간을 재사용하거나 새 기간을 등록합니다. 이력이 필요하면 근무표 상세에서 계산하세요.
           초안은 휴가 승인·차감에 사용되지 않습니다.
         </p>
+        <p v-if="store.user.mock" class="warn">
+          모의 모드에서는 실패 사례만 재생합니다. 실제 편성에는 외부 서버가 필요합니다.
+        </p>
         <form class="row" @submit.prevent="prepareDraft">
           <label
             >시작일<input
@@ -189,10 +192,15 @@ function review(item, action) {
               v-model="preparation.end_date"
               @input="resetDraft()"
           /></label>
-          <button :disabled="busy">분석용 초안 생성</button>
+          <button :disabled="busy">
+            {{ store.user.mock ? '모의 초안 요청' : '분석용 초안 생성' }}
+          </button>
         </form>
         <div v-if="prepared" class="stack">
-          <p>계산 상태 · {{ prepared.solver_status }}</p>
+          <p>
+            계산 상태 · {{ prepared.solver_status }} ·
+            {{ prepared.mock ? '모의 응답' : '실제 응답' }}
+          </p>
           <router-link :to="'/schedules/' + prepared.schedule_id"
             >근무표 및 검증 결과 확인</router-link
           >
@@ -298,6 +306,7 @@ function review(item, action) {
               영향 분석
             </button>
             <router-link
+              v-if="!store.user.mock"
               :to="{ path: '/adjustments', query: { event: 'leave', pending: 1, leave: item.id } }"
               >승인 전 조율</router-link
             >

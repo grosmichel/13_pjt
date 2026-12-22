@@ -190,16 +190,25 @@ onMounted(() => search())
         <span class="badge">{{ ds.license }}</span>
       </div>
       <p class="muted">교육팀 내부용입니다. 원본 이용조건을 확인하기 전에는 재배포하지 마세요.</p>
-      <div v-if="detail" class="scroll">
-        <table>
-          <tbody>
-            <tr v-for="(v, k) in detail.original_data" :key="k">
-              <th>{{ k }}</th>
-              <td>{{ k === 'classification' ? labels[v] : v }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <template v-if="detail">
+        <p v-if="detail.original_data.classification || detail.original_data.work_hours != null" class="row">
+          <strong v-if="detail.original_data.classification">{{ labels[detail.original_data.classification] || detail.original_data.classification }}</strong>
+          <span v-if="detail.original_data.work_hours != null">기록된 근로시간 {{ detail.original_data.work_hours }}시간</span>
+        </p>
+        <details>
+          <summary>원본 항목 보기</summary>
+          <div class="scroll">
+            <table>
+              <tbody>
+                <tr v-for="(v, k) in detail.original_data" :key="k">
+                  <th>{{ k }}</th>
+                  <td>{{ k === 'classification' ? labels[v] || v : v }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </template>
       <template v-else>
         <form v-if="cms" class="row recommend" @submit.prevent="search(true)">
           <label
@@ -299,15 +308,15 @@ onMounted(() => search())
 }
 input::file-selector-button {
   cursor: pointer;
-  color: #214ea4;
-  background: #edf3fe;
+  color: var(--blue-ink);
+  background: var(--blue-soft);
   border-radius: 6px;
   border: 0;
   padding: 5px 10px;
   margin-right: 12px;
 }
 .recommend {
-  background: #f0f6ff;
+  background: var(--raised);
   padding: 18px;
   border-radius: 12px;
   align-items: flex-end;

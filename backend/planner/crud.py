@@ -6,9 +6,10 @@ from django.db.models import Max, Q
 from django.db.models.deletion import ProtectedError
 from django.shortcuts import get_object_or_404
 from django.urls import path
+from django.utils import timezone
 from rest_framework import serializers, status
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.exceptions import MethodNotAllowed, ValidationError
+from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
@@ -46,6 +47,8 @@ def scoped_rows(membership, model, eid):
         rows = employees
     elif model in (m.WorkPreference, m.AvailabilityPattern):
         rows = model.objects.filter(employee__in=employees)
+    elif model is m.Schedule:
+        rows = model.objects.filter(workplace=workplace).exclude(status="archived")
     else:
         rows = model.objects.filter(workplace=workplace)
     return rows.order_by("pk"), context
@@ -65,8 +68,6 @@ def filter_rows(request, rows):
                 choices=("pk", "-pk", "name", "-name", "employee_code", "-employee_code")
             ).run_validation(params["ordering"])
             rows = rows.order_by(ordering, "pk")
-    if rows.model is m.AvailabilityPattern and "employee_id" in params:
-        rows = rows.filter(employee_id=serializers.IntegerField(min_value=1, max_value=2**63 - 1).run_validation(params["employee_id"]))
     if rows.model in (m.StaffingDemand, m.WorkPreference):
         for key in ("work_date", "shift_id", "employee_id"):
             if key not in params or (
@@ -81,6 +82,8 @@ def filter_rows(request, rows):
             rows = rows.filter(**{key: field.run_validation(params[key])})
     if rows.model is m.Schedule:
         rows = rows.order_by("-start_date", "-pk")
+    if rows.model is m.CompanyPolicy and not serializers.BooleanField().run_validation(params.get("include_ended", False)):
+        rows = rows.filter(Q(end_date__isnull=True) | Q(end_date__gte=timezone.localdate()))
     return rows
 
 
@@ -105,21 +108,6 @@ def create_record(serializer, context):
         serializer.save(workplace=workplace)
 
 
-def delete_schedule(schedule):
-    """근무표 기간을 상태와 관계없이 버전·배정·조율·동의 기록까지 함께 삭제한다 (사업장 잠금 안에서 호출)."""
-    versions = m.ScheduleVersion.objects.filter(schedule=schedule)
-    requests_ = m.AdjustmentRequest.objects.filter(base_version__in=versions)
-    proposals = m.AdjustmentProposal.objects.filter(request__in=requests_)
-    m.EmployeeConsent.objects.filter(proposal__in=proposals).delete()
-    m.AssignmentChange.objects.filter(proposal__in=proposals).delete()
-    proposals.delete()
-    requests_.delete()
-    m.ShiftAssignment.objects.filter(version__in=versions).delete()
-    versions.update(parent_version=None)
-    versions.delete()
-    schedule.delete()
-
-
 @api_view(["GET", "POST"])
 @permission_classes([IsAuthenticated])
 def collection(request, wid, resource, eid=None):
@@ -130,6 +118,17 @@ def collection(request, wid, resource, eid=None):
 @permission_classes([IsAuthenticated])
 def detail(request, wid, resource, pk, eid=None):
     return records(request, wid, resource, eid, pk)
+
+
+def policy_recorded_in_schedule(policy):
+    snapshots = m.ScheduleVersion.objects.filter(schedule__workplace_id=policy.workplace_id).values_list(
+        "input_snapshot", "applied_rule_snapshot",
+    )
+    for original, applied in snapshots.iterator():
+        for snapshot in (original, applied):
+            if any(row.get("id") == policy.pk for row in snapshot.get("company_policies", [])):
+                return True
+    return False
 
 
 def records(request, wid, resource, eid=None, pk=None):
@@ -150,10 +149,7 @@ def records(request, wid, resource, eid=None, pk=None):
 
     if not isinstance(request.data, dict):
         raise ValidationError("JSON 객체를 입력하세요.")
-    if pk is not None and (
-        model in (m.CompanyPolicy, m.ConstraintRule)
-        or (model is m.Schedule and request.method != "DELETE")
-    ):
+    if pk is not None and model is m.Schedule and request.method != "DELETE":
         raise MethodNotAllowed(request.method)
     if request.method == "DELETE" and model is m.EmploymentContract:
         raise MethodNotAllowed(request.method)
@@ -164,11 +160,19 @@ def records(request, wid, resource, eid=None, pk=None):
         membership = member(request, wid, manager=manager_only)
         rows, context = scoped_rows(membership, model, eid)
         obj = get_object_or_404(rows, pk=pk) if pk is not None else None
+        if isinstance(obj, m.CompanyPolicy) and (
+            obj.end_date is not None or obj.constraintrule_set.exists() or policy_recorded_in_schedule(obj)
+        ):
+            raise Conflict("연결되거나 사용된 규정은 보존됩니다. 새 버전을 등록하거나 사용 종료일을 지정하세요.")
+        if isinstance(obj, m.ConstraintRule) and obj.status != "pending":
+            raise Conflict("검토 대기 중인 규칙만 수정하거나 삭제할 수 있습니다.")
         data = request.data.copy()
         data.pop("expected_revision", None)
         if request.method == "DELETE":
             if model is m.Schedule:
-                delete_schedule(obj)
+                from .solver import archive_draft_schedule
+
+                archive_draft_schedule(obj)
                 return Response(status=status.HTTP_204_NO_CONTENT)
             if model is m.ShiftType and s.in_shift_group(obj):
                 raise Conflict("휴게 중 근무군에서 참조하는 교대입니다.")
@@ -197,6 +201,28 @@ def records(request, wid, resource, eid=None, pk=None):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 @transaction.atomic
+def end_policy(request, wid, pk):
+    member(request, wid, manager=True)
+    if not isinstance(request.data, dict) or set(request.data) != {"expected_revision", "end_date"}:
+        raise ValidationError("사용 종료일과 현재 사업장 변경 번호를 입력하세요.")
+    end = serializers.DateField().run_validation(request.data["end_date"])
+    bump(request, wid)
+    member(request, wid, manager=True)
+    policy = get_object_or_404(m.CompanyPolicy, workplace_id=wid, pk=pk)
+    if policy.end_date is not None:
+        raise Conflict("이미 사용 종료일을 지정한 규정입니다.")
+    if end < max(timezone.localdate(), policy.effective_date):
+        raise ValidationError("종료일은 오늘과 시행일보다 빠를 수 없습니다.")
+    if policy.constraintrule_set.filter(status__in=("approved", "demo_only"), law_version__isnull=False).exists():
+        raise Conflict("승인된 법령 규칙이 연결되어 있어 사용 종료할 수 없습니다.")
+    policy.end_date = end
+    policy.save(update_fields=["end_date"])
+    return Response(s.PolicySerializer(policy).data)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+@transaction.atomic
 def approve_rule(request, wid, pk):
     member(request, wid, manager=True)
     if not isinstance(request.data, dict) or set(request.data) != {"expected_revision"}:
@@ -204,8 +230,17 @@ def approve_rule(request, wid, pk):
     bump(request, wid)
     member(request, wid, manager=True)
     rule = get_object_or_404(m.ConstraintRule, workplace_id=wid, pk=pk)
+    if rule.law_version_id and not request.user.is_staff:
+        raise PermissionDenied("법령 검토 담당자만 법령 제약을 승인할 수 있습니다.")
     if rule.status != "pending":
         raise Conflict("검토 대기 중인 규칙만 승인할 수 있습니다.")
+    policy = rule.company_policy
+    if policy and policy.end_date is not None and (rule.law_version_id or policy.end_date < timezone.localdate()):
+        raise Conflict("사용 종료된 규정 또는 종료일이 지정된 법령 연결 규칙을 승인할 수 없습니다.")
+    if rule.law_version_id:
+        from lawreview.services import verify_workplace_rule
+
+        verify_workplace_rule(rule.rule_type, rule.parameters, rule.law_version_id)
     if settings.APP_MODE == "demo":
         rule.parameters = {**rule.parameters, "demo_only": True}
     elif rule.parameters.get("demo_only"):
@@ -216,7 +251,7 @@ def approve_rule(request, wid, pk):
     return Response(s.RuleSerializer(rule).data)
 
 
-urlpatterns = [path("rules/<int:pk>/approve/", approve_rule)]
+urlpatterns = [path("rules/<int:pk>/approve/", approve_rule), path("company-policies/<int:pk>/end/", end_policy)]
 for resource in RESOURCES:
     urlpatterns += [
         path(f"{resource}/", collection, {"resource": resource}),
