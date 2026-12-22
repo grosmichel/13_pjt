@@ -159,7 +159,8 @@ class FixedAssignment(FixedRef):
 
 class SolveRequest(BaseModel):
     """POST /internal/v1/solve 요청 본문. 엔진은 이 스냅샷만으로 계산하며 DB 에 접근하지 않는다.
-    mode: 현재 GENERATE 만 구현 (LEAVE_CHECK, REPAIR 는 501).
+    mode: GENERATE 는 새로 생성한다. REPAIR·LEAVE_CHECK 는 baseline(기존 근무표)을 가능한 한 적게 바꾸는 재계산이다
+      (제약은 같고 목표에 C(변경 수)가 D 다음으로 더해진다).
     time_limit_seconds: 계산 1회의 시간 한도 (기본 60초). 최적이 증명되면 그 전에 끝난다.
       INFEASIBLE 시 해제안·휴게 보정안, 부족 시 휴가 조정 요청안 계산으로 응답은 최대 약 2배까지 걸릴 수 있다.
     입력 참조 오류(없는 직원·근무 코드, 기간 밖 날짜 등)는 422 로 거절된다."""
@@ -173,6 +174,9 @@ class SolveRequest(BaseModel):
     demands: list[Demand] = []
     availability: list[Availability] = Field(default=[], description="항목이 없는 (직원, 날짜)는 근무 불가")
     fixed_assignments: list[FixedAssignment] = []
+    baseline: list[FixedRef] = Field(
+        default=[], description="REPAIR·LEAVE_CHECK: 기존 근무표. 여기서 달라지는 배정 수(objective.C)를 최소화한다"
+    )
     adjustable_leave: list[AdjustableLeave] = Field(
         default=[], description="수요 부족 해결안에서 조정을 요청할 수 있는 휴가일. 비어 있으면 부족은 인원 자체 부족으로 본다"
     )
@@ -181,13 +185,16 @@ class SolveRequest(BaseModel):
 
 class ObjectiveValues(BaseModel):
     """목표값 (작을수록 좋음). GENERATE 는 D -> T -> P -> F -> O 순으로 사전식 최소화한다.
+    baseline 이 있으면(REPAIR·LEAVE_CHECK) D -> C -> T -> P -> F -> O 순이다.
     D: 최소 부족 = 최소 인원 부족 수 + 필수 자격자 부재 슬롯 수 + 휴게 중 근무군 재실 부족 수
+    C: 변경 수 = baseline 에서 빠진 배정 수 + baseline 에 없던 새 배정 수 (baseline 이 없으면 0)
     T: 권장 부족 = 권장 인원이 최소보다 큰 슬롯에서 권장 인원까지 모자란 인원 수
     P: 선호 위반 = 선호 외 근무, 회피 근무, 휴무 선호일 근무로 배정된 건수
     F: 공평성 = 직원 간 총 실근로 분의 (최댓값 - 최솟값)
     O: 권장 초과 = 권장 인원을 넘긴 배정 수 (수요가 없는 슬롯의 배정 포함)"""
 
     D: int
+    C: int = 0
     T: int = 0
     P: int
     F: int

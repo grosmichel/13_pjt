@@ -57,7 +57,7 @@ def laws(request, pk=None):
 
 
 def refresh(start, end):
-    if settings.AI_MOCK or not settings.AI_INTERNAL_TOKEN:
+    if not settings.AI_INTERNAL_TOKEN:
         raise Offline("실제 내부 서버 연결 설정이 필요합니다.")
     query = dict(
         start_date=start.isoformat(),

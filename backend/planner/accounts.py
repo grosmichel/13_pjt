@@ -118,7 +118,6 @@ def profile(user):
     return dict(
         Signup(user).data,
         mode=settings.APP_MODE,
-        mock=settings.AI_MOCK,
         account_type="employee" if user.is_employee_account() else "manager",
     )
 

@@ -105,6 +105,14 @@ def validate_request(request):
         if lv["date"] not in in_horizon:
             errors.append(f"adjustable_leave[{i}]: 기간 밖 날짜 {lv['date']}")
 
+    for i, ref in enumerate(request.get("baseline", [])):
+        if ref["emp_id"] not in emp_ids:
+            errors.append(f"baseline[{i}]: 없는 직원 {ref['emp_id']}")
+        if ref["shift_code"] not in shift_codes:
+            errors.append(f"baseline[{i}]: 없는 근무 코드 {ref['shift_code']}")
+        if ref["date"] not in in_horizon:
+            errors.append(f"baseline[{i}]: 기간 밖 날짜 {ref['date']}")
+
     for i, fx in enumerate(request.get("fixed_assignments", [])):
         if fx["emp_id"] not in emp_ids:
             errors.append(f"fixed_assignments[{i}]: 없는 직원 {fx['emp_id']}")
@@ -160,6 +168,11 @@ def build_index(model, request):
         for f in request.get("fixed_assignments", []) if f.get("is_locked")
     }
 
+    baseline_keys = {
+        (emp_pos[b["emp_id"]], date_pos[b["date"]], b["shift_code"])
+        for b in request.get("baseline", [])
+    }
+
     # 가용 시간대 안에 완전히 들어가는 근무만 후보 변수로 만든다 (+ 고정 배정은 항상 포함)
     available_keys = set()
     non_preferred_keys = []
@@ -208,6 +221,7 @@ def build_index(model, request):
         "x": x,
         "fixed_keys": fixed_keys,
         "locked_keys": locked_keys,
+        "baseline_keys": baseline_keys,
         "unavailable_fixed_keys": sorted(set(fixed_keys) - available_keys),
         "keys_by_emp_day": keys_by_emp_day,
         "keys_by_emp_week": keys_by_emp_week,
@@ -477,7 +491,7 @@ def shortage_infeasible(request, base_response, time_limit_seconds):
 
 def build_response(request, idx, status, solver, elapsed_ms, conflicts=None, suggestion=None):
     response = {
-        "mode": "GENERATE",
+        "mode": request.get("mode", "GENERATE"),
         "status": status,
         "demo_only": is_demo_only(request),
         "objective": None,
@@ -555,7 +569,8 @@ def build_response(request, idx, status, solver, elapsed_ms, conflicts=None, sug
     p_value = sum(1 for k in idx["non_preferred_keys"] if k in chosen_set)
     totals = [minutes_by_emp.get(e, 0) for e in range(len(idx["employees"]))]
     f_value = (max(totals) - min(totals)) if totals else 0
-    response["objective"] = {"D": d_value, "T": t_value, "P": p_value, "F": f_value, "O": o_value}
+    c_value = len(idx["baseline_keys"] - chosen_set) + len(chosen_set - idx["baseline_keys"])
+    response["objective"] = {"D": d_value, "C": c_value, "T": t_value, "P": p_value, "F": f_value, "O": o_value}
 
     for e, emp in enumerate(idx["employees"]):
         response["employee_summary"].append({

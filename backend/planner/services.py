@@ -343,3 +343,38 @@ def approve_with_adjustment(adjustment, reviewer, revision, ticket):
             "daily_minutes": daily_minutes(minutes),
         },
     )
+
+
+def cancel_for_adjustment(adjustment, proposal, reviewer, revision, ticket):
+    """조율 확정 때, 대안에 동의한 직원의 승인 휴가를 취소하고 연차를 복구한다.
+    전원 동의와 재계산 일치를 확인한 뒤 상위 확정 트랜잭션 안에서만 호출한다."""
+    ids = proposal.metrics.get("leave_request_ids", [])
+    leaves = list(
+        LeaveRequest.objects.select_for_update()
+        .select_related("employee")
+        .filter(
+            pk__in=ids,
+            employee__workplace_id=adjustment.base_version.schedule.workplace_id,
+        )
+        .order_by("id")
+    )
+    if len(leaves) != len(ids) or any(l.status != "approved" for l in leaves):
+        raise Conflict("조정할 휴가의 상태가 바뀌었습니다. 대안을 다시 계산하세요.")
+    for leave in leaves:
+        # 같은 직원의 휴가가 여럿이면 앞선 복구까지 반영한 잔여량으로 다시 검사한다.
+        restore(leave, locked_grants(leave.employee))
+        leave.status = "cancelled"
+        leave.save(update_fields=["status"])
+        LeaveReview.objects.create(
+            request=leave,
+            reviewer=reviewer,
+            stage="cancel",
+            recommendation="MANUAL_REVIEW",
+            reason="근무표 조율에 직원이 동의해 휴가를 취소하고 연차를 복구했습니다.",
+            input_revision=revision,
+            analysis_result={
+                "adjustment_id": adjustment.pk,
+                "proposal_id": proposal.pk,
+                "receipt": ticket,
+            },
+        )
