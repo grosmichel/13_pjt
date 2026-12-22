@@ -235,12 +235,33 @@ def payload(schedule, revision, key, adj=None, proposal=None, manual=None):
         "law_version_id",
         "company_policy_id",
     )
+    # 규칙이 연결된 회사 규정(같은 제목의 버전 계열)이 기간 시작일에 시행 중이어야 한다.
+    # 아니면 결과 검증에서 거절되므로, 엔진을 부르기 전에 이유를 알린다.
+    rule_titles = set(
+        CompanyPolicy.objects.filter(
+            pk__in={r["company_policy_id"] for r in rules if r["company_policy_id"]}
+        ).values_list("title", flat=True)
+    )
+    for title in sorted(rule_titles):
+        series = CompanyPolicy.objects.filter(workplace_id=w, title=title)
+        if not series.filter(effective_date__lte=start).filter(
+            Q(end_date__isnull=True) | Q(end_date__gte=start)
+        ).exists():
+            first = series.order_by("effective_date").first()
+            raise ValidationError(
+                f"회사 규정 '{title}'은 {first.effective_date}부터 시행됩니다. "
+                f"근무표 시작일({start})에 시행 중인 버전이 없어 계산할 수 없습니다. "
+                "시작일을 시행일 이후로 잡거나, 법령 및 규정에서 시행일을 앞당긴 새 버전을 등록하세요."
+            )
     # 전 사업장 공통 법령 규칙을 함께 넣는다. 같은 종류가 사내 규정에도 있으면 엔진·독립 검증이 엄격한 값을 쓴다.
     from .services import law_rule_rows
 
     rules += law_rule_rows(w)
-    policies = CompanyPolicy.objects.filter(workplace_id=w, effective_date__lte=end).filter(
-        Q(end_date__isnull=True) | Q(end_date__gte=start)
+    # 기간에 시행 중인 규정과, 규칙이 연결된 규정 계열의 모든 버전을 독립 검증에 넘긴다.
+    policies = CompanyPolicy.objects.filter(workplace_id=w).filter(
+        Q(effective_date__lte=end, end_date__isnull=True)
+        | Q(effective_date__lte=end, end_date__gte=start)
+        | Q(title__in=rule_titles)
     )
     law_ids = [r["law_version_id"] for r in rules if r["law_version_id"]]
     if law_ids:
@@ -369,8 +390,10 @@ def payload(schedule, revision, key, adj=None, proposal=None, manual=None):
             company_policies=[
                 dict(
                     id=p.id,
+                    title=p.title,
                     version=p.version,
                     effective_date=p.effective_date,
+                    end_date=p.end_date,
                     content_hash=digest(p.content),
                 )
                 for p in policies.order_by("id")

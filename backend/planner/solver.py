@@ -46,7 +46,7 @@ from .solver_payload import (
     solve,
     valid_check,
 )
-from .validators import describe_violation, validate_schedule
+from .validators import describe_violations, validate_schedule
 from .services import (
     verify_leave_ledger,
     approve_with_adjustment,
@@ -129,7 +129,7 @@ def checked(data, assignments):
     if not result["passed"]:
         raise BadResponse(
             "계산 결과가 근무 규칙 검증을 통과하지 못했습니다 · "
-            + ", ".join(describe_violation(v) for v in result["violations"][:4])
+            + describe_violations(result["violations"])
         )
     return result
 

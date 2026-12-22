@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { formatDuration } from '../duration'
+import { holidayMap } from '../holidays'
 const props = defineProps({
   assignments: Array,
   people: Array,
@@ -8,6 +9,7 @@ const props = defineProps({
   demands: Array,
   start: String,
   end: String,
+  base: String,
 })
 const focus = ref(props.start),
   mode = ref('month'),
@@ -99,7 +101,19 @@ const shortages = computed(() => {
 })
 const within = (day) => day >= props.start && day <= props.end
 const dayName = (date) => '일월화수목금토'[new Date(date).getUTCDay()]
-const weekend = (date) => [0, 6].includes(new Date(date).getUTCDay())
+// 공휴일(법정·사업장)은 주말과 같은 배경으로 구분하고 날짜를 빨갛게 표시한다.
+const holidays = ref({})
+watch(
+  () => [props.base, props.start, props.end],
+  async ([base, start, end]) => {
+    holidays.value = base ? await holidayMap(base, start, end) : {}
+  },
+  { immediate: true },
+)
+const holidayNotes = computed(() =>
+  days.value.filter((d) => holidays.value[d]).map((d) => Number(d.slice(5, 7)) + '/' + Number(d.slice(8)) + ' ' + holidays.value[d]),
+)
+const weekend = (date) => [0, 6].includes(new Date(date).getUTCDay()) || !!holidays.value[date]
 // 날짜 머리글: 일(숫자)만 쓰고, 기간 첫날과 매월 1일에는 월을 붙인다.
 const dayLabel = (date, index) =>
   index === 0 || date.endsWith('-01') ? Number(date.slice(5, 7)) + '/' + Number(date.slice(8)) : Number(date.slice(8))
@@ -140,7 +154,8 @@ function shiftColors(id) {
         <thead>
           <tr>
             <th scope="col">직원</th>
-            <th v-for="(d, i) in days" :key="d" scope="col" :data-day="d" :class="{ weekend: weekend(d) }" :aria-label="d + ' ' + dayName(d)">
+            <th v-for="(d, i) in days" :key="d" scope="col" :data-day="d" :class="{ weekend: weekend(d), holiday: holidays[d] }"
+              :title="holidays[d]" :aria-label="d + ' ' + dayName(d) + (holidays[d] ? ' ' + holidays[d] : '')">
               {{ dayLabel(d, i) }}<small>{{ dayName(d) }}</small>
             </th>
             <th scope="col">근로시간</th>
@@ -180,7 +195,8 @@ function shiftColors(id) {
       >
     </div>
     <p class="muted">
-      {{ start }} ~ {{ end }} · — 배정 없음 · 배정 인원 아래 빨간 숫자는 최소 인원 부족 · 근로시간은 표시 기간에 시작한 교대 기준이며 승인 휴가와 충돌한 교대는 제외합니다.
+      {{ start }} ~ {{ end }} · — 배정 없음 · 배정 인원 아래 빨간 숫자는 최소 인원 부족 ·
+      <template v-if="holidayNotes.length">빨간 날짜는 공휴일({{ holidayNotes.join(', ') }}) · </template>근로시간은 표시 기간에 시작한 교대 기준이며 승인 휴가와 충돌한 교대는 제외합니다.
     </p>
   </article>
 </template>
@@ -220,6 +236,9 @@ th small {
 }
 .weekend {
   background: color-mix(in srgb, var(--primary) 9%, var(--panel));
+}
+thead th.holiday {
+  color: var(--red-ink);
 }
 thead th.weekend {
   background: color-mix(in srgb, var(--primary) 14%, var(--raised));

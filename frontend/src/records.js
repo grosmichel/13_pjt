@@ -5,9 +5,9 @@ export const titles = {
   contracts: '근로계약',
   shifts: '교대',
   demands: '수요',
-  preferences: '근무 요청',
+  preferences: '날짜별 근무사항',
   'company-policies': '회사 규정',
-  availability: '반복 근무 가능 시간',
+  availability: '근무 가능 시간',
   'law-versions': '법령 원문',
 }
 // 자격 코드는 입력값 그대로 저장하고 화면에서만 한글 이름으로 보여준다.

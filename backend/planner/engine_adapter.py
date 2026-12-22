@@ -205,7 +205,7 @@ def to_engine_request(data):
     기간 뒤의 확정 배정은 넣지 않고 Django 독립 검증이 경계를 확인한다."""
     if data["mode"] not in ("GENERATE", "REPAIR", "LEAVE_CHECK"):
         raise Conflict("지원하지 않는 계산 방식입니다.")
-    # 조율할 수 없는 근무 요청(relaxable=False)은 엔진의 필수 조건이다.
+    # 조율할 수 없는 날짜별 근무사항(relaxable=False)은 엔진의 필수 조건이다.
     # 휴무·회피 요청은 근무 불가와 같이 근무 가능 시간에서 빼고, 근무 선호는 아래에서 잠금 배정으로 넣는다.
     fixed_requests = [p for p in data["preferences"] if p.get("relaxable") is not True]
     data = dict(data, unavailable=[*data["unavailable"], *(
@@ -295,7 +295,7 @@ def to_engine_request(data):
             and not window_fits(0, end_minute - 1440, windows.get((str(p["employee_id"]), following), []))
         ):
             raise ValidationError(
-                f"{p['work_date']} 조율할 수 없는 근무 요청(직원 #{p['employee_id']})이 휴가나 근무 불가 시간과 겹칩니다. "
+                f"{p['work_date']} 조율할 수 없는 날짜별 근무사항(직원 #{p['employee_id']})이 휴가나 근무 불가 시간과 겹칩니다. "
                 "요청을 조율 가능으로 바꾸거나 삭제하세요."
             )
     locked = {}

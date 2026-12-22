@@ -9,5 +9,5 @@ urlpatterns += [
 ]
 urlpatterns += [
     path("api/v1/workplaces/<int:wid>/", include("planner." + module))
-    for module in ["crud", "leaves", "solver", "data_management", "availability", "rules"]
+    for module in ["crud", "leaves", "solver", "data_management", "availability", "rules", "holidays"]
 ]

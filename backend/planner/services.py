@@ -1,7 +1,10 @@
 """휴가 신청 시간과 장부 처리. 일반 승인과 조율 확정이 같은 검사를 사용한다."""
 
+import xml.etree.ElementTree as ET
 from collections import Counter
 from datetime import datetime, time, timedelta
+from urllib.parse import unquote, urlencode
+
 from django.conf import settings
 from django.db import transaction
 from django.db.models import F, Q
@@ -13,6 +16,7 @@ from .models import (
     CompanyPolicy,
     ConstraintRule,
     EmploymentContract,
+    Holiday,
     LawRule,
     LeaveGrant,
     LeaveReview,
@@ -457,6 +461,16 @@ def active_policy(workplace_id):
     )
 
 
+def carry_policy_rules(policy):
+    """같은 제목의 새 버전을 등록하면 이전 버전에 연결된 규칙을 새 버전으로 옮긴다.
+    이전 버전 문서와 근무표에 기록된 입력은 그대로 남는다. 시행일 검사는 같은 제목의 규정 계열 기준이다."""
+    return (
+        ConstraintRule.objects.filter(workplace_id=policy.workplace_id, company_policy__title=policy.title)
+        .exclude(company_policy=policy)
+        .update(company_policy=policy)
+    )
+
+
 def save_company_rule(request, membership, kind, parameters):
     """사내 규정 규칙을 사업장마다 종류별 하나로 관리한다. 있으면 덮어쓰고 없으면 만든다."""
     from .serializers import RuleSerializer
@@ -563,3 +577,98 @@ def evaluate_law_rules():
             )
             rule.save(update_fields=["evaluation"])
     return LawRule.objects.order_by("rule_type")
+
+
+# ---- 공휴일 (표시용, 근무표 계산에는 쓰지 않는다) ----
+
+HOLIDAY_HOST = "apis.data.go.kr"
+HOLIDAY_PATH = "/B090041/openapi/service/SpcdeInfoService/getRestDeInfo"
+
+
+def fetch_holidays(year):
+    """한국천문연구원 특일 정보 API에서 한 해의 공휴일을 {날짜: 이름}으로 받는다.
+    같은 날 공휴일이 둘이면 이름을 합친다. 트랜잭션 밖에서 호출한다."""
+    from lawreview.client import InvalidSource, ServiceUnavailable, exchange
+
+    if not settings.HOLIDAY_API_KEY:
+        raise ServiceUnavailable("공휴일 API 인증키(HOLIDAY_API_KEY)가 미설정입니다.")
+    # 인코딩 키와 디코딩 키 모두 받도록 한 번 풀어서 다시 인코딩한다.
+    query = urlencode(dict(
+        serviceKey=unquote(settings.HOLIDAY_API_KEY), solYear=year, numOfRows=100, pageNo=1,
+    ))
+    raw = exchange(HOLIDAY_HOST, "GET", f"{HOLIDAY_PATH}?{query}", attempts=2)
+    try:
+        text = raw.decode("utf-8-sig")
+        if "<!DOCTYPE" in text.upper() or "<!ENTITY" in text.upper():
+            raise ValueError()
+        root = ET.fromstring(text)
+    except (UnicodeError, ValueError, ET.ParseError):
+        raise InvalidSource("공휴일 API 응답을 확인할 수 없습니다.") from None
+    code = root.findtext(".//resultCode") or root.findtext(".//returnReasonCode")
+    if code != "00":
+        reason = root.findtext(".//resultMsg") or root.findtext(".//returnAuthMsg") or code
+        raise ServiceUnavailable(f"공휴일 API가 요청을 거절했습니다 · {reason}")
+    found = {}
+    for item in root.iter("item"):
+        if item.findtext("isHoliday") != "Y":
+            continue
+        try:
+            day = datetime.strptime(item.findtext("locdate", ""), "%Y%m%d").date()
+        except ValueError:
+            raise InvalidSource("공휴일 API 날짜 형식을 확인할 수 없습니다.") from None
+        if day.year != year:
+            raise InvalidSource("요청한 연도와 다른 공휴일이 반환되었습니다.")
+        name = (item.findtext("dateName") or "공휴일").strip()[:40]
+        if day not in found:
+            found[day] = name
+        elif name not in found[day]:
+            found[day] += " · " + name
+    return found
+
+
+def refresh_holidays(year):
+    """법정 공휴일(전 사업장 공통)을 API 값으로 교체한다. 사업장이 직접 추가한 휴일은 건드리지 않는다."""
+    if not 2000 <= year <= 2100:
+        raise ValidationError({"year": "연도는 2000~2100 사이로 지정하세요."})
+    found = fetch_holidays(year)
+    with transaction.atomic():
+        national = Holiday.objects.filter(workplace__isnull=True, date__year=year)
+        national.exclude(date__in=found).delete()
+        for day, name in found.items():
+            Holiday.objects.update_or_create(workplace=None, date=day, defaults={"name": name})
+    return found
+
+
+def add_holiday(wid, day, name):
+    name = str(name or "").strip()
+    if not name or len(name) > 100:
+        raise ValidationError({"name": "휴일 이름을 1~100자로 입력하세요."})
+    try:
+        if len(str(day)) != 10:
+            raise ValueError()
+        day = datetime.strptime(str(day), "%Y-%m-%d").date()
+    except ValueError:
+        raise ValidationError({"date": "날짜를 YYYY-MM-DD 형식으로 입력하세요."}) from None
+    holiday, created = Holiday.objects.get_or_create(workplace_id=wid, date=day, defaults={"name": name})
+    if not created:
+        raise ValidationError({"date": "이 날짜에는 이미 사업장 휴일이 있습니다."})
+    return holiday
+
+
+def ensure_holidays(year):
+    """법정 공휴일이 아직 없는 해는 조회 시점에 API에서 한 번 받아온다.
+    표시용이므로 실패해도 조회를 막지 않으며, 실패한 해는 6시간 동안 다시 시도하지 않는다."""
+    from django.core.cache import cache
+    from rest_framework.exceptions import APIException
+
+    if not settings.HOLIDAY_API_KEY or not 2000 <= year <= 2100:
+        return
+    if Holiday.objects.filter(workplace__isnull=True, date__year=year).exists():
+        return
+    key = f"holiday-fetch-{year}"
+    if not cache.add(key, True, 6 * 3600):
+        return
+    try:
+        refresh_holidays(year)
+    except APIException:
+        pass
