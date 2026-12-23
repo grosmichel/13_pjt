@@ -20,7 +20,11 @@ Shift Planner는 OR-Tools를 활용해 근무표를 자동 생성하고, 조건 
 | 박채욱 | Vue, Django REST API, DB 설계 및 데이터 관리, 인증·권한, 커뮤니티, 법령 API·LLM 분석, 웹·엔진 통합 |
 | 박종현 (팀장) | FastAPI, OR-Tools 최적화, 조건 충돌 조율, 휴가·결원 재배정, AI 근무표 검토 |
 
-## 2. 주요 기능
+## 2. 목표 서비스 및 실제 구현 정도
+
+목표는 교대 근무표의 생성부터 확정, 휴가·결원 발생 이후의 조율과 재배정까지 하나의 서비스에서 관리하는 것입니다. 현재 핵심 업무 흐름을 로컬 환경에서 구현하고 검증했으며, 공식 법령의 시행일별 자동 반영과 운영 배포는 후속 과제로 남아 있습니다.
+
+### 주요 기능
 
 | 기능 | 설명 |
 |---|---|
@@ -34,7 +38,55 @@ Shift Planner는 OR-Tools를 활용해 근무표를 자동 생성하고, 조건 
 
 ### 주요 실행 화면
 
-<!-- 관리자 대시보드, 근무표 생성·확정, 조건 조율·동의, 직원 달력·휴가, 법령 분석, 추천·커뮤니티 화면을 기능별로 삽입 -->
+2026년 12월 23일 최신 코드의 실제 브라우저 실행 화면입니다.
+
+**관리자 대시보드**
+
+![관리자 대시보드](./screenshots/01-dashboard.png)
+
+**사업장별 법령 설정**
+
+![사업장별 법령 설정](./screenshots/02-rules.png)
+
+**근무표 자동 생성**
+
+![근무표 자동 생성](./screenshots/03-generate.png)
+
+**편성 불가 및 충돌 진단**
+
+![편성 불가 및 충돌 진단](./screenshots/04-conflict.png)
+
+**직원 휴가 신청**
+
+![직원 휴가 신청](./screenshots/05-leave.png)
+
+**휴가 영향 분석**
+
+![휴가 영향 분석](./screenshots/06-impact.png)
+
+**조율 대안 비교**
+
+![조율 대안 비교](./screenshots/07-proposals.png)
+
+**직원 동의**
+
+![직원 동의](./screenshots/08-consent.png)
+
+**근무표 변경 전후 비교**
+
+![근무표 변경 전후 비교](./screenshots/09-compare.png)
+
+**직원 최종 개인 달력**
+
+![직원 최종 개인 달력](./screenshots/10-calendar.png)
+
+**긴급 결원 재배정 결과**
+
+![긴급 결원 재배정 결과](./screenshots/11-emergency.png)
+
+**커뮤니티**
+
+![커뮤니티](./screenshots/12-community.png)
 
 ## 3. 기술 스택 및 아키텍처
 
@@ -46,7 +98,7 @@ Shift Planner는 OR-Tools를 활용해 근무표를 자동 생성하고, 조건 
 | Optimization | FastAPI, Pydantic, OR-Tools CP-SAT |
 | Generative AI | SSAFY GMS |
 | External API | 국가법령정보센터, 한국천문연구원 특일 정보, SMTP |
-| Collaboration | Git, GitLab |
+| Collaboration | Git (GitLab 제출 예정) |
 
 ```mermaid
 flowchart LR
@@ -65,39 +117,13 @@ Django가 인증, 권한, 업무 데이터 및 근무표 버전을 관리하고 
 
 ## 4. 데이터베이스 및 ERD
 
-![업무 모델 ERD](./design/ERD.svg)
+![핵심 ERD](./design/ERD-core.png)
+
+[전체 ERD 원본 확대 보기](./design/ERD.png)
+
+![전체 ERD](./design/ERD.png)
 
 32개 업무 모델의 논리 관계도입니다. Django 시스템 테이블은 제외했습니다.
-
-```mermaid
-erDiagram
-    USER ||--o{ MEMBERSHIP : joins
-    WORKPLACE ||--o{ MEMBERSHIP : has
-    WORKPLACE ||--o{ EMPLOYEE : employs
-    EMPLOYEE ||--o{ EMPLOYMENT_CONTRACT : has
-    EMPLOYEE ||--o{ AVAILABILITY_PATTERN : declares
-    WORKPLACE ||--o{ LAW_RULE : configures
-    WORKPLACE ||--o{ COMPANY_POLICY : sets
-    COMPANY_POLICY o|--o{ CONSTRAINT_RULE : sources
-    LAW_VERSION o|--o{ CONSTRAINT_RULE : sources
-    WORKPLACE ||--o{ SHIFT_TYPE : defines
-    SHIFT_TYPE ||--o{ STAFFING_DEMAND : requires
-    WORKPLACE ||--o{ SCHEDULE : plans
-    SCHEDULE ||--o{ SCHEDULE_VERSION : retains
-    SCHEDULE_VERSION ||--o{ SHIFT_ASSIGNMENT : contains
-    EMPLOYEE ||--o{ SHIFT_ASSIGNMENT : receives
-    EMPLOYEE ||--o{ LEAVE_REQUEST : requests
-    EMPLOYEE ||--o{ LEAVE_GRANT : receives
-    LEAVE_REQUEST ||--o{ LEAVE_TRANSACTION : records
-    LEAVE_GRANT ||--o{ LEAVE_TRANSACTION : funds
-    SCHEDULE_VERSION ||--o{ ADJUSTMENT_REQUEST : anchors
-    ADJUSTMENT_REQUEST ||--o{ ADJUSTMENT_PROPOSAL : offers
-    ADJUSTMENT_PROPOSAL ||--o{ ASSIGNMENT_CHANGE : proposes
-    ADJUSTMENT_PROPOSAL ||--o{ EMPLOYEE_CONSENT : requires
-    DATASET ||--o{ SOURCE_SCENARIO : groups
-    WORKPLACE o|--o{ POST : scopes
-    POST ||--o{ COMMENT : contains
-```
 
 - **사업장 분리:** Membership으로 사용자와 사업장을 연결하고 역할별 접근 권한을 관리합니다. 법령 계산 설정은 사업장별로 저장하며 `(workplace, rule_type)`의 중복을 방지합니다.
 - **근무표 버전:** 배정, 계산 입력, 적용 규칙 및 지표를 보존하여 재배정 전후를 비교할 수 있습니다.
@@ -133,9 +159,35 @@ PBJ 직원-일 단위 사례에서 목표 근로시간과의 절대 차이가 �
 예: 7.5시간과 목표 480분의 거리 = |450 - 480| = 30분
 ```
 
+**처리 순서**
+
+1. 데이터셋 ID와 목표 근로시간(1~1,440분), 선택 직무 코드, 추천 개수(1~20)를 검증합니다.
+2. CMS PBJ의 실제 일별 근로시간 사례 중 24시간 초과 표시가 없고 유효한 숫자 직무 코드 및 0시간 초과~24시간 이하의 근로시간을 가진 사례만 선택합니다.
+3. Decimal 연산으로 목표와의 절대 차이를 계산하고 `(거리, 사례 ID)` 오름차순으로 정렬합니다.
+4. 상위 사례와 거리, 추천 이유, 출처 및 이용 조건을 반환합니다.
+
+이 추천은 근로시간의 유사성을 비교하는 기능이며 실제 교대 시각이나 국내 법령 적합성을 판정하지 않습니다.
+
+**실제 데이터 기반 추천 결과**
+
+![실제 데이터 기반 추천 결과](./screenshots/13-recommendation.png)
+
 추천 API: `GET /api/v1/datasets/recommendations/` · [구현 코드](./backend/planner/datasets.py)
 
 ## 7. 근무표 최적화 및 조건 조율
+
+### 사업장별 계산 규칙
+
+신규 사업장에는 다음 기본 설정을 등록합니다. 관리자는 자신의 사업장 설정만 조회·수정·삭제하고 GMS 평가를 요청할 수 있습니다.
+
+| 규칙 | 초기 설정 | 참고 조문 |
+|---|---|---|
+| DAILY_MAX | 일 실근로 480분 | 근로기준법 제50조 제2항 |
+| WEEKLY_MAX | 주 실근로 2,400분 | 근로기준법 제50조 제1항 |
+| BREAK_MIN | 240분 기준 30분, 480분 기준 60분 휴게 | 근로기준법 제54조 제1항 |
+| WEEKLY_REST | 주 휴무 최소 1일 | 근로기준법 제55조 제1항 |
+
+이는 서비스의 초기 계산 설정이며 모든 법적 예외와 적용 요건을 포괄하지 않습니다. 동일 항목의 사내 규정과 법령 설정이 함께 존재하면 더 엄격한 값을 사용합니다. 삭제한 설정은 계산에서 제외될 수 있으므로 관리자가 설정의 적절성을 확인해야 합니다. 확정 버전의 기존 규칙 스냅샷은 보존합니다.
 
 ### CP-SAT 최적화
 
@@ -187,11 +239,39 @@ GMS는 분석과 설명을 담당하고 실제 배정은 CP-SAT가 결정합니�
 
 주요 코드: [법령 추출 및 검증](./backend/lawreview/extraction.py) · [근무표 AI 검토](./backend/engine/review/gms.py)
 
-<!-- AI 주요 코드, 실제 프롬프트 및 응답 화면 캡처 삽입 -->
+### AI 구현 증빙
+
+**법령 분석 프롬프트**
+
+![법령 분석 프롬프트](./screenshots/14-law-prompt.png)
+
+**법령 변수 추출 및 근거**
+
+![법령 변수 추출 및 근거](./screenshots/15-law-result.png)
+
+**사업장 규칙 AI 평가**
+
+![사업장 규칙 AI 평가](./screenshots/16-gms-evaluation.png)
+
+**CP-SAT 목적함수 구현**
+
+![CP-SAT 목적함수 구현](./screenshots/17-objective.png)
+
+**최소 변경 재배정 구현**
+
+![최소 변경 재배정 구현](./screenshots/18-repair-code.png)
+
+**근무표 AI 검토 프롬프트**
+
+![근무표 AI 검토 프롬프트](./screenshots/19-review-prompt.png)
+
+
+
+법령 분석에서 추출하는 후보는 일·주 근로시간, 주 연장근로 한도, 연장근로 합의 여부, 휴게 규칙, 주 휴무 일수, 주휴 적용 요건, 야간근로 시간대의 8종입니다. 분석 후보 전체가 현재 계산에 자동 적용되는 것은 아닙니다.
 
 **적용 범위:** 계산은 관리자가 등록한 사업장별 규칙을 사용합니다. 현행 법령 분석 승인과 공식 시행일별 원문 승인은 별도이며, 공식 원문 수집 및 승인 규칙의 자동 계산 연계는 완료되지 않았습니다. 법령 준수를 자동 보장하는 서비스는 아닙니다.
 
-<!-- 이전 모듈형 관통 프로젝트의 실제 재사용 기능·기존 경로·현재 적용 경로 및 증빙 추가 -->
+이전 관통 프로젝트에서 학습한 Django·Vue·FastAPI·GMS 연동 방식을 적용했습니다. 기존 모듈의 직접 재사용 여부는 이전 소스와 대조하지 않아 확인되지 않았습니다.
 
 ## 9. 개발 과정 및 Git 협업
 
@@ -201,9 +281,25 @@ GMS는 분석과 설명을 담당하고 실제 배정은 CP-SAT가 결정합니�
 | 12.11 ~ 12.23 | 웹·계산 엔진 개발, 데이터·외부 API 연동, 통합 및 검증 |
 | 12.24 | 최종 제출 |
 
-`paper`, `pcu` 브랜치에서 개발한 변경 사항을 Pull Request를 통해 `master`에 통합했습니다.
+### 브랜치 관리 및 협업 방식
 
-<!-- 실제 팀 합의 브랜치·커밋·병합 규칙과 GitLab 브랜치/커밋/MR 캡처 추가 -->
+| 브랜치 | 담당자 | 용도 |
+|---|---|---|
+| master | 공통 | 최종 코드 통합 |
+| pcu | 박채욱 | 웹 서비스 및 시스템 통합 |
+| paper | 박종현 | AI 엔진 및 최적화 개발 |
+
+GitHub를 활용하여 팀원별 브랜치에서 기능을 개발하고,
+Pull Request를 통해 master 브랜치에 통합했습니다.
+최종 제출은 SSAFY GitLab 저장소를 통해 진행합니다.
+
+**브랜치 관리**
+
+![브랜치 관리](./screenshots/20-git-branches.webp)
+
+**커밋 및 병합 이력**
+
+![커밋 및 병합 이력](./screenshots/21-git-commits.webp)
 
 ## 10. 주요 실행 검증
 
@@ -220,7 +316,37 @@ GMS는 분석과 설명을 담당하고 실제 배정은 CP-SAT가 결정합니�
 
 로컬 SQLite 환경의 대표 시나리오를 검증했습니다. 공식 시행일별 법령 수집은 제공자 권한 및 날짜 불일치로 차단됐고, 근무표 GMS 검토는 이전 검증에서 성공했으나 최신 재검증에서는 503을 반환했습니다. 실제 SMTP 발송 및 운영 MySQL·인터넷 배포는 검증하지 않았습니다.
 
-## 11. 학습 및 회고
+### 추가 실행 검증
+
+2026년 12월 23일 추가 촬영 보고서(기준 커밋 `98597c7`)에서 확인한 결과입니다.
+
+| 시나리오 | 실제 결과 |
+|---|---|
+| 사업장별 규칙 분리 | A사 일 상한 480→419분, B사 480분 유지. A사 동일 기간 계산 OPTIMAL→INFEASIBLE |
+| 긴급 결원 | 휴가와 별개로 결원 등록, 대안 선택·직원 동의·재계산·v3 확정 성공 |
+| 긴급 결원 재배정 지표 | 목표 배정 279/280건(99.64%), 최소 인원 부족 0명, 기존 배정 변경 1건 |
+
+**A사 규칙 변경**
+
+![A사 규칙 변경](./screenshots/22-a-rule.png)
+
+**B사 규칙 유지**
+
+![B사 규칙 유지](./screenshots/23-b-rule.png)
+
+**변경 규칙의 실제 계산 반영**
+
+![변경 규칙의 실제 계산 반영](./screenshots/24-rule-result.png)
+
+위 지표는 해당 시연 사례의 결과이며 일반적인 성능 보장이나 다른 알고리즘과의 비교 결과는 아닙니다.
+
+## 11. 서비스 실행 및 향후 개선
+
+현재 로컬 실행을 기준으로 제공하며 공개 배포 URL은 없습니다. 환경 구성 및 서버 실행은 [실행 가이드](./EXECUTION_GUIDE.md)를 참고합니다.
+
+향후 개선 범위는 공식 시행일별 법령 수집 및 승인 규칙 연계, 필수 계산 설정 누락 검증, 외부 API 장애 대응, 운영 DB·메일·배포 환경 검증입니다. 직접 휴가 승인 시 기존 확정표와 충돌할 수 있으며 현재는 후속 조율과 재확정으로 해소합니다.
+
+## 12. 학습 및 회고
 
 | 단계 | 어려웠던 점과 해결 과정 |
 |---|---|
@@ -228,6 +354,8 @@ GMS는 분석과 설명을 담당하고 실제 배정은 CP-SAT가 결정합니�
 | 엔진 통합 | 익일 교대와 휴게시간을 분 단위로 처리하고, Django에서 계산 결과를 재검증했습니다. |
 | 조율·동시성 | 계산 중 조건 변경과 직원 동의 범위의 불일치를 revision·스냅샷 검증으로 처리했습니다. |
 | AI 연동 | 생성형 응답의 구조와 원문 근거를 검증하고, 분석 의견과 실제 계산 규칙을 분리했습니다. |
+| 사업장별 규칙 개선 | 공통 규칙 변경이 다른 사업장에 영향을 주는 문제를 발견하여 사업장 FK와 복합 고유 제약을 도입했습니다. 기존 규칙은 마이그레이션으로 사업장별 복제하고 삭제 실패 시 revision도 롤백하도록 개선했습니다. |
+| 통합 검증 | 실제 HTTP 요청과 브라우저, DB 및 엔진 입력을 함께 비교하면서 화면 표시만으로는 데이터 격리와 계산 정확성을 판단할 수 없음을 학습했습니다. |
 
 ### 박채욱
 
