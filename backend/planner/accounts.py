@@ -14,7 +14,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
-from .models import User, Workplace, Membership, Employee
+from .models import User, Workplace, Membership, Employee, LawRule
 from .common import member, bump, Conflict, Pages
 
 
@@ -105,13 +105,53 @@ class Signup(serializers.ModelSerializer):
 
 
 class Site(serializers.ModelSerializer):
-    headcount = serializers.IntegerField(min_value=0, max_value=2147483647)
+    headcount = serializers.IntegerField(
+        min_value=0, max_value=2147483647
+    )
 
     class Meta:
         model = Workplace
-        fields = ("id", "name", "industry", "headcount", "work_system", "revision")
+        fields = (
+            "id", "name", "industry",
+            "headcount", "work_system", "revision"
+        )
         read_only_fields = ("revision",)
 
+    @transaction.atomic
+    def create(self, validated_data):
+        workplace = super().create(validated_data)
+
+        LawRule.objects.bulk_create([
+            LawRule(
+                workplace=workplace,
+                rule_type="BREAK_MIN",
+                parameters={
+                    "at_240_minutes": 30,
+                    "at_480_minutes": 60,
+                },
+                reference="근로기준법 제54조 제1항",
+            ),
+            LawRule(
+                workplace=workplace,
+                rule_type="DAILY_MAX",
+                parameters={"minutes": 480},
+                reference="근로기준법 제50조 제2항",
+            ),
+            LawRule(
+                workplace=workplace,
+                rule_type="WEEKLY_MAX",
+                parameters={"minutes": 2400},
+                reference="근로기준법 제50조 제1항",
+            ),
+            LawRule(
+                workplace=workplace,
+                rule_type="WEEKLY_REST",
+                parameters={"min_days_off": 1},
+                reference="근로기준법 제55조 제1항",
+            ),
+        ])
+
+        return workplace
 
 def profile(user):
     return dict(

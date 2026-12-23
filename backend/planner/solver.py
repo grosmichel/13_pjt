@@ -231,7 +231,7 @@ def planning_summary(request, wid):
     return Response(
         dict(
             contracted=contracts.values("employee_id").distinct().count(),
-            law_rules=LawRule.objects.count(),
+            law_rules=LawRule.objects.filter(workplace_id=wid).count(),
             approved_rules=ConstraintRule.objects.filter(
                 workplace_id=wid, status="approved"
             ).count(),

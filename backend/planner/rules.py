@@ -57,7 +57,9 @@ def rule_catalog(request, wid):
 @permission_classes([IsAuthenticated])
 def law_rules(request, wid):
     member(request, wid, manager=True)
-    rules = LawRule.objects.select_related("updated_by").order_by("rule_type")
+    rules = LawRule.objects.filter(
+        workplace_id=wid
+    ).select_related("updated_by").order_by("rule_type")
     return Response([law_rule_data(r) for r in rules])
 
 
@@ -97,7 +99,7 @@ def law_sources(request, wid):
 def law_evaluation(request, wid):
     """GMS가 현재 법령 규칙 값을 현행 조문과 비교해 평가한다. 결과는 참고용이며 계산을 막지 않는다."""
     member(request, wid, manager=True)
-    return Response([law_rule_data(r) for r in evaluate_law_rules()])
+    return Response([law_rule_data(r) for r in evaluate_law_rules(wid)])
 
 
 @api_view(["GET"])

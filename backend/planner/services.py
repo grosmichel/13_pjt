@@ -383,7 +383,7 @@ def cancel_for_adjustment(adjustment, proposal, reviewer, revision, ticket):
 
 
 def law_rule_rows(workplace_id):
-    """계산 입력(verified_rules)에 넣을 법령 규칙. 사내 규정과 같은 형식이며 scope=law 로 구분한다."""
+    """해당 사업장의 계산 입력에 사용할 법령 규칙."""
     return [
         {
             "id": f"law-{rule.pk}",
@@ -398,9 +398,10 @@ def law_rule_rows(workplace_id):
             "company_policy_id": None,
             "approved_by_id": rule.updated_by_id,
         }
-        for rule in LawRule.objects.order_by("rule_type")
+        for rule in LawRule.objects.filter(
+            workplace_id=workplace_id
+        ).order_by("rule_type")
     ]
-
 
 def law_parameters(kind, parameters):
     spec = HARD_RULES.get(kind)
@@ -432,23 +433,30 @@ def save_law_rule(request, wid, kind, data):
     if not isinstance(reference, str) or len(reference) > 200 or not isinstance(note, str) or len(note) > 500:
         raise ValidationError("근거 법령은 200자, 메모는 500자 이내로 입력하세요.")
     with transaction.atomic():
-        touch_all_workplaces(request, wid)
+        bump(request, wid)
         rule, _ = LawRule.objects.select_for_update().get_or_create(
-            rule_type=kind, defaults={"parameters": parameters}
+            workplace_id=wid,
+            rule_type=kind,
+            defaults={"parameters": parameters}
         )
         rule.parameters, rule.reference, rule.note = parameters, reference.strip(), note.strip()
         rule.updated_by, rule.updated_at = request.user, timezone.now()
-        rule.evaluation = {}  # 값이 바뀌면 이전 GMS 평가는 의미가 없다
+        rule.evaluation = {}
         rule.save()
     return rule
 
 
 def delete_law_rule(request, wid, kind):
     with transaction.atomic():
-        touch_all_workplaces(request, wid)
-        deleted, _ = LawRule.objects.filter(rule_type=kind).delete()
-    if not deleted:
-        raise Conflict("등록되지 않은 법령 규칙입니다.")
+        bump(request, wid)
+
+        deleted, _ = LawRule.objects.filter(
+            workplace_id=wid,
+            rule_type=kind
+        ).delete()
+
+        if not deleted:
+            raise Conflict("등록되지 않은 법령 규칙입니다.")
 
 
 def active_policy(workplace_id):
@@ -520,14 +528,18 @@ LAW_EVALUATION_PROMPT = (
 VERDICTS = ("consistent", "inconsistent", "unclear")
 
 
-def evaluate_law_rules():
+def evaluate_law_rules(wid):
     """현재 법령 규칙 값을 현행 조문과 비교해 GMS 평가를 저장한다. 외부 호출은 트랜잭션 밖에서 한다.
     평가는 참고용이며 계산이나 확정을 막지 않는다."""
     import json
 
     from lawreview.client import InvalidSource, gms_chat, preview_laws
 
-    rules = list(LawRule.objects.order_by("rule_type"))
+    rules = list(
+        LawRule.objects.filter(
+            workplace_id=wid
+        ).order_by("rule_type")
+    )
     if not rules:
         raise Conflict("평가할 법령 규칙이 없습니다.")
     texts = {
@@ -566,7 +578,10 @@ def evaluate_law_rules():
         raise InvalidSource("GMS 평가 응답 형식을 확인할 수 없습니다.") from None
     now = timezone.now().isoformat()
     with transaction.atomic():
-        for rule in LawRule.objects.select_for_update().filter(pk__in=[r.pk for r in rules]):
+        for rule in LawRule.objects.select_for_update().filter(
+            workplace_id=wid,
+            pk__in=[r.pk for r in rules]
+        ):
             before = next(r for r in rules if r.pk == rule.pk)
             if rule.parameters != before.parameters:
                 continue  # 평가 중 값이 바뀌면 저장하지 않는다
@@ -576,7 +591,9 @@ def evaluate_law_rules():
                 parameters=rule.parameters, model=settings.LAW_LLM_MODEL, evaluated_at=now,
             )
             rule.save(update_fields=["evaluation"])
-    return LawRule.objects.order_by("rule_type")
+    return LawRule.objects.filter(
+        workplace_id=wid
+    ).order_by("rule_type")
 
 
 # ---- 공휴일 (표시용, 근무표 계산에는 쓰지 않는다) ----
