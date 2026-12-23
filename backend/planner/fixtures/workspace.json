@@ -77420,7 +77420,8 @@
       "note": "",
       "updated_by": null,
       "updated_at": "2026-12-23T00:00:00Z",
-      "evaluation": {}
+      "evaluation": {},
+      "workplace": 1
     }
   },
   {
@@ -77435,7 +77436,8 @@
       "note": "",
       "updated_by": null,
       "updated_at": "2026-12-23T00:00:00Z",
-      "evaluation": {}
+      "evaluation": {},
+      "workplace": 1
     }
   },
   {
@@ -77450,7 +77452,8 @@
       "note": "",
       "updated_by": null,
       "updated_at": "2026-12-23T00:00:00Z",
-      "evaluation": {}
+      "evaluation": {},
+      "workplace": 1
     }
   },
   {
@@ -77465,7 +77468,333 @@
       "note": "",
       "updated_by": null,
       "updated_at": "2026-12-23T00:00:00Z",
-      "evaluation": {}
+      "evaluation": {},
+      "workplace": 1
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 5,
+    "fields": {
+      "rule_type": "BREAK_MIN",
+      "parameters": {
+        "at_240_minutes": 30,
+        "at_480_minutes": 60
+      },
+      "reference": "근로기준법 제54조 제1항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 2
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 6,
+    "fields": {
+      "rule_type": "DAILY_MAX",
+      "parameters": {
+        "minutes": 480
+      },
+      "reference": "근로기준법 제50조 제2항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 2
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 7,
+    "fields": {
+      "rule_type": "WEEKLY_MAX",
+      "parameters": {
+        "minutes": 2400
+      },
+      "reference": "근로기준법 제50조 제1항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 2
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 8,
+    "fields": {
+      "rule_type": "WEEKLY_REST",
+      "parameters": {
+        "min_days_off": 1
+      },
+      "reference": "근로기준법 제55조 제1항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 2
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 9,
+    "fields": {
+      "rule_type": "BREAK_MIN",
+      "parameters": {
+        "at_240_minutes": 30,
+        "at_480_minutes": 60
+      },
+      "reference": "근로기준법 제54조 제1항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 3
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 10,
+    "fields": {
+      "rule_type": "DAILY_MAX",
+      "parameters": {
+        "minutes": 480
+      },
+      "reference": "근로기준법 제50조 제2항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 3
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 11,
+    "fields": {
+      "rule_type": "WEEKLY_MAX",
+      "parameters": {
+        "minutes": 2400
+      },
+      "reference": "근로기준법 제50조 제1항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 3
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 12,
+    "fields": {
+      "rule_type": "WEEKLY_REST",
+      "parameters": {
+        "min_days_off": 1
+      },
+      "reference": "근로기준법 제55조 제1항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 3
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 13,
+    "fields": {
+      "rule_type": "BREAK_MIN",
+      "parameters": {
+        "at_240_minutes": 30,
+        "at_480_minutes": 60
+      },
+      "reference": "근로기준법 제54조 제1항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 4
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 14,
+    "fields": {
+      "rule_type": "DAILY_MAX",
+      "parameters": {
+        "minutes": 480
+      },
+      "reference": "근로기준법 제50조 제2항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 4
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 15,
+    "fields": {
+      "rule_type": "WEEKLY_MAX",
+      "parameters": {
+        "minutes": 2400
+      },
+      "reference": "근로기준법 제50조 제1항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 4
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 16,
+    "fields": {
+      "rule_type": "WEEKLY_REST",
+      "parameters": {
+        "min_days_off": 1
+      },
+      "reference": "근로기준법 제55조 제1항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 4
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 17,
+    "fields": {
+      "rule_type": "BREAK_MIN",
+      "parameters": {
+        "at_240_minutes": 30,
+        "at_480_minutes": 60
+      },
+      "reference": "근로기준법 제54조 제1항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 5
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 18,
+    "fields": {
+      "rule_type": "DAILY_MAX",
+      "parameters": {
+        "minutes": 480
+      },
+      "reference": "근로기준법 제50조 제2항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 5
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 19,
+    "fields": {
+      "rule_type": "WEEKLY_MAX",
+      "parameters": {
+        "minutes": 2400
+      },
+      "reference": "근로기준법 제50조 제1항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 5
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 20,
+    "fields": {
+      "rule_type": "WEEKLY_REST",
+      "parameters": {
+        "min_days_off": 1
+      },
+      "reference": "근로기준법 제55조 제1항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 5
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 21,
+    "fields": {
+      "rule_type": "BREAK_MIN",
+      "parameters": {
+        "at_240_minutes": 30,
+        "at_480_minutes": 60
+      },
+      "reference": "근로기준법 제54조 제1항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 6
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 22,
+    "fields": {
+      "rule_type": "DAILY_MAX",
+      "parameters": {
+        "minutes": 480
+      },
+      "reference": "근로기준법 제50조 제2항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 6
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 23,
+    "fields": {
+      "rule_type": "WEEKLY_MAX",
+      "parameters": {
+        "minutes": 2400
+      },
+      "reference": "근로기준법 제50조 제1항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 6
+    }
+  },
+  {
+    "model": "planner.lawrule",
+    "pk": 24,
+    "fields": {
+      "rule_type": "WEEKLY_REST",
+      "parameters": {
+        "min_days_off": 1
+      },
+      "reference": "근로기준법 제55조 제1항",
+      "note": "",
+      "updated_by": null,
+      "updated_at": "2026-12-23T00:00:00Z",
+      "evaluation": {},
+      "workplace": 6
     }
   }
 ]

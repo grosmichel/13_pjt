@@ -86,7 +86,7 @@ function save(kind) {
   run(async () => {
     const parameters = payload(kind)
     if (law.value) {
-      if (!confirm(kind.label + ' 법령 값을 저장할까요? 모든 사업장에 적용되며, 기존 초안은 다시 계산해야 합니다.')) return
+      if (!confirm(kind.label + ' 법령 값을 저장할까요? 사업장에 적용되며, 기존 초안은 다시 계산해야 합니다.')) return
       const draft = drafts.value[kind.rule_type]
       await write('law-rules/' + kind.rule_type + '/', { parameters, reference: draft.reference, note: draft.note }, 'put')
     } else {
@@ -97,7 +97,7 @@ function save(kind) {
 }
 
 function remove(kind) {
-  const scope = law.value ? '법령 규칙(모든 사업장)' : '사내 규정 규칙'
+  const scope = law.value ? '법령 규칙(사업장)' : '사내 규정 규칙'
   if (!confirm(kind.label + ' ' + scope + '을 삭제할까요?')) return
   run(async () => {
     await write((law.value ? 'law-rules/' : 'policy-rules/') + kind.rule_type + '/', {}, 'delete')
@@ -154,7 +154,7 @@ function looser(kind) {
     <section class="card stack">
       <h2>{{ law ? '법령 규칙' : '사내 규정 규칙' }}</h2>
       <p v-if="law" class="muted">
-        모든 사업장에 일괄 적용됩니다. 값을 저장하면 모든 사업장의 기존 초안은 다시 계산해야 합니다.
+        사업장에 일괄 적용됩니다. 값을 저장하면 모든 사업장의 기존 초안은 다시 계산해야 합니다.
         사내 규정에 같은 항목이 있으면 둘 중 엄격한 값이 적용됩니다.
       </p>
       <p v-else class="muted">
